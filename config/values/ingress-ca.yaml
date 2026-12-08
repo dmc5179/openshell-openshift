@@ -1,0 +1,31 @@
+---
+# Gateway values overlay: make sandbox supervisors trust the cluster's
+# OpenShift ingress CA when they call MaaS and other HTTPS destinations
+# (option a, FINDINGS.md section 12a).
+#
+# The only key here is supervisor.network.additionalCaConfigMapName - the one
+# supervisor key the installer's gateway allowlist accepts (installer/install.py
+# EXTRA_VALUES "gateway"."supervisor", validated in load_config()). It requires
+# gateway chart 0.1.7 or newer: older charts such as 0.1.3 do not have the
+# value and would silently ignore it, so the installer rejects it with an
+# error instead. Every other supervisor.* key is rejected by merge_values()
+# with "Unsupported or installer-owned Helm value".
+#
+# What it does: the named ConfigMap must carry a ca.crt key; the gateway driver
+# copies it into an immutable openshell-additional-ca-<hash> ConfigMap and the
+# supervisor adds it to its destination trust store (FINDINGS.md 11b, proven
+# live on chart 0.1.11 against the kube API). Populate the ConfigMap with
+# config/ingress-ca-configmap.sh from openshift-config-managed/
+# default-ingress-cert. Certificates only, no secrets.
+#
+# Sandboxes pick the CA up only at creation time: recreate existing sandboxes
+# after the CA bundle changes (FINDINGS.md 11b). A destination whose host
+# resolves to a private IP also needs that endpoint in the gateway's
+# allowed_ips, or the SSRF guard drops the connection (FINDINGS.md 11b).
+#
+# Enable by adding this file's relative path to gateway.values_files in the
+# private installer config copy (repo/config/README.md; the checked-in configs
+# ship values_files: []).
+supervisor:
+  network:
+    additionalCaConfigMapName: openshell-ingress-ca

@@ -1,0 +1,17 @@
+DRY-RUN: no command is executed; no gateway or MaaS endpoint is contacted.
+DRY-RUN: sed 's/maas.apps.example.com/maas.apps.example.com/g' repo/providers/maas-profile.yaml > /tmp/maas-profile.eRQaPs/profile.yaml
+DRY-RUN: export OPENAI_API_KEY  # value moved in from MAAS_TOKEN_FILE; never printed
+DRY-RUN: openshell profile lint -f /tmp/maas-profile.eRQaPs/profile.yaml
+DRY-RUN: openshell profile import -f /tmp/maas-profile.eRQaPs/profile.yaml
+DRY-RUN: openshell provider create --name maas --type maas-openai --credential OPENAI_API_KEY
+DRY-RUN: unset OPENAI_API_KEY
+DRY-RUN: token redacted: [REDACTED] (kept in the environment only)
+DRY-RUN: validation hint (task O13, from inside a sandbox attached to provider maas).
+DRY-RUN: The bearer token must stay off the command line (visible in `ps`): stage it
+DRY-RUN: into a 0600 header file first, then pass that file with curl -H @file:
+DRY-RUN:   umask 077
+DRY-RUN:   printf 'Authorization: Bearer %s\n' "${OPENAI_API_KEY}" > "${TMPDIR:-/tmp}/maas-auth-header"
+DRY-RUN:   curl -sS "${OPENAI_BASE_URL}/chat/completions" -H @"${TMPDIR:-/tmp}/maas-auth-header" \
+DRY-RUN:     -H 'Content-Type: application/json' \
+DRY-RUN:     -d '{"model":"<served-model-id>","messages":[{"role":"user","content":"ping"}]}'
+DRY-RUN:   rm -f "${TMPDIR:-/tmp}/maas-auth-header"

@@ -1,0 +1,105 @@
+---
+# ImageSetConfiguration for oc-mirror plugin v2 (OpenShift 4.22, disconnected).
+#
+# Scope: everything the OpenShell-on-OpenShift install pulls from the internet,
+# EXCEPT the Helm charts. oc-mirror v2 has no `helm:` section in this API
+# (mirror.openshift.io/v2alpha1 - verified against `oc-mirror --v2 --help` and
+# rejected as an unknown field by the config validation); the charts are copied
+# to the mirror registry as OCI artifacts by mirror-charts.sh in this directory.
+#
+# Layout rules used throughout (see DESIGN.md decisions 3 and 8):
+#   - Every image is pinned by digest. IDMS rules only rewrite digest
+#     references, and the installer warns about any rendered image without one.
+#   - The cluster never reaches the internet: once mirrored, nothing here is
+#     pulled from its source registry again (mirrorSourcePolicy in idms.yaml).
+#
+# Mirror with:
+#   oc-mirror --v2 --config imageset-config.yaml \
+#     file:///var/oc-mirror/workspace docker://<mirror-host>:<port>
+apiVersion: mirror.openshift.io/v2alpha1
+kind: ImageSetConfiguration
+mirror:
+  # ---------------------------------------------------------------------
+  # Operators, from the Red Hat operator catalog for OpenShift 4.22.
+  #
+  # sandboxed-containers-operator: OpenShift sandboxed containers (Kata).
+  # Channel resolution from the rendered v4.22 catalog
+  # (jq over the olm.channel entries of redhat-operator-index:v4.22):
+  #   channel `stable` carries 1.2.2 -> 1.13.1; the 1.13.x head is 1.13.1.
+  #   minVersion/maxVersion pin the mirror to exactly the 1.13.x bundles, so
+  #   the mirrored catalog only offers the version the O6 subscription pins
+  #   (startingCSV sandboxed-containers-operator.v1.13.1, Manual approval).
+  #   Its bundle relatedImages (osc-rhel9-operator, osc-cloud-api-adaptor,
+  #   webhook, monitor, must-gather, storage-helper, podvm-*) are mirrored
+  #   automatically with the bundle - see images.md for the full list.
+  # agent-sandbox-operator: Red Hat build of Agent Sandbox 0.9.0
+  #   (Technology Preview, agents.x-k8s.io/v1beta1). `preview-0.9` is the only
+  #   channel and 0.9.0 its only entry.
+  # ---------------------------------------------------------------------
+  operators:
+    - catalog: registry.redhat.io/redhat/redhat-operator-index:v4.22
+      packages:
+        - name: sandboxed-containers-operator
+          channels:
+            - name: stable
+              minVersion: 1.13.0
+              maxVersion: 1.13.1
+        - name: agent-sandbox-operator
+          channels:
+            - name: preview-0.9
+              minVersion: 0.9.0
+              maxVersion: 0.9.0
+
+  # ---------------------------------------------------------------------
+  # Interim install (today): ODH-built OpenShell images from quay.io.
+  #
+  # These are the four images in deploy/rhoai's ODH example config plus the
+  # documented development PostgreSQL image. Digests were resolved with
+  # `skopeo inspect --no-tags docker://<image>:<tag>` on 2026-12-07.
+  #
+  # `sandbox` and `sandboxRuntime` in the installer config are the same image
+  # (the example sets both to odh-openshell-sandbox), so one entry covers both.
+  # ---------------------------------------------------------------------
+  additionalImages:
+    # tag v0.1.7-rhaiv.0 - gateway image
+    # source: src/odh-openshell/deploy/rhoai/config-examples/config.example-odh-postgresql-keycloak.json:15
+    - name: quay.io/opendatahub/odh-openshell-gateway@sha256:8f7f886d53ad7d7a8338c4892662f160314f274d26fd7fddfe998a931535403f
+    # tag v0.1.7-rhaiv.0 - supervisor image
+    # source: src/odh-openshell/deploy/rhoai/config-examples/config.example-odh-postgresql-keycloak.json:20
+    - name: quay.io/opendatahub/odh-openshell-supervisor@sha256:ad503ffb861a658243405957c2d629d06dae505f3370e43ac35176125d8a1326
+    # tag v0.1.7-rhaiv.0 - sandbox / sandboxRuntime image (same digest for both keys)
+    # source: src/odh-openshell/deploy/rhoai/config-examples/config.example-odh-postgresql-keycloak.json:25,29
+    - name: quay.io/opendatahub/odh-openshell-sandbox@sha256:8e63d230ea4950d9b0be9e173b400c9b11f9a898bea16bc1085c52a041601e7c
+    # digest is pinned directly in the example config (ODH dashboard builds are
+    # amd64-only and tagged with their commit; the moving odh-stable tag must
+    # not be used). linux/amd64, verified against the registry.
+    # source: src/odh-openshell/deploy/rhoai/config-examples/config.example-odh-postgresql-keycloak.json:41
+    - name: quay.io/opendatahub/odh-openshell-dashboard@sha256:cfb3b592c5909c7c1a5d5622f98a20bf8c503554d53b3441abb189140254450b
+    # Red Hat PostgreSQL 18.4 image used by the installer's documented
+    # development database ("Set up PostgreSQL for development").
+    # source: src/odh-openshell/deploy/rhoai/README.md:174
+    - name: registry.access.redhat.com/hi/postgresql@sha256:67599d73c3dae0e8685c2f9ba31c11028477816bbc254cf862543cfb11c2dc3f
+
+# ---------------------------------------------------------------------
+# RHOAI 3.6 set - NOT published yet. Enable these (and remove the interim
+# ODH entries above) at RHOAI 3.6 GA; digests come from the RHOAI 3.6
+# example config. The four rhoai/odh-openshell-*-rhel9 images are
+# relatedImages of rhods-operator.3.6.0, so they also arrive automatically
+# if the customer mirrors the full RHOAI 3.6 operator
+# (config-examples/README.md:159); these entries only matter for an install
+# that ships OpenShell without the full RHOAI operator.
+# When enabling: paste the block below under `additionalImages:` as
+# uncommented `name:` entries (left as comments here on purpose).
+# ---------------------------------------------------------------------
+# source: src/odh-openshell/deploy/rhoai/config-examples/config.example-rhoai-3.6-postgresql-keycloak.json:15
+# - name: registry.redhat.io/rhoai/odh-openshell-gateway-rhel9@sha256:047f6737c921fc5f8c38140af9dd052d9c494c295eca52f91bd7f5c2cba0f079
+# source: config.example-rhoai-3.6-postgresql-keycloak.json:20
+# - name: registry.redhat.io/rhoai/odh-openshell-supervisor-rhel9@sha256:74730d0078db3eb39ba7b88e027100d49fa09018a8c048b85e07dcdde8cb579e
+# source: config.example-rhoai-3.6-postgresql-keycloak.json:25,29 (sandbox and sandboxRuntime again share one image)
+# - name: registry.redhat.io/rhoai/odh-openshell-sandbox-rhel9@sha256:f3edb7c938d7fdacc05ae40dd83656d6b737304aa3c29a55157bfad5719d8595
+# source: config.example-rhoai-3.6-postgresql-keycloak.json:41
+# - name: registry.redhat.io/rhoai/odh-openshell-dashboard-rhel9@sha256:b1c4ae0e112ae974a7e61f62c7a5f6ed806585dec584e5289157d3c10ac12aa7
+# oauth2-proxy sidecar of the console/dashboard chart (oauth2-proxy 7.15.6,
+# multi-arch). The `hi` repository publishes no version tags.
+# source: config.example-rhoai-3.6-postgresql-keycloak.json:46
+# - name: registry.access.redhat.com/hi/oauth2-proxy@sha256:fa4516e1c5bf6be0a7fc5291adc536e867951deee3449422a8bcfdef173c8edf

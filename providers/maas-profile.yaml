@@ -1,0 +1,101 @@
+---
+# SPDX-FileCopyrightText: 2026 OpenShell on OpenShift research (repo owner)
+# SPDX-License-Identifier: Apache-2.0
+#
+# Provider profile for Red Hat OpenShift AI Models-as-a-Service (MaaS).
+#
+# OpenShell ships no MaaS profile: the examples in upstream and ODH fork
+# providers/ (openai.yaml, nvidia.yaml, ...) bind to other vendors, so MaaS
+# gets a custom profile of its own. Copy of the pattern validated against
+# chart/runtime 0.1.7 by agent-ops (src/agent-ops/examples/rhoai/
+# openai-compatible.yaml) and its guide (src/agent-ops/guides/
+# inference-routing-rhoai.md:58-86); field semantics from
+# docs/how-it-works/providers/profiles.mdx in the upstream tree.
+#
+# Import flow (see configure-maas-provider.sh in this directory, which
+# substitutes the placeholder host and runs these):
+#   openshell profile lint -f maas-profile.yaml
+#   openshell profile import -f maas-profile.yaml
+#   openshell provider create --name maas --type maas-openai --credential OPENAI_API_KEY
+#
+# PLACEHOLDER host: maas.apps.example.com is a stub. Replace it with the real
+# MaaS gateway route host (no scheme, no path) at configure time; the script
+# in this directory does that substitution from MAAS_URL.
+
+# Unique profile id. `openshell provider create --type` must name exactly this
+# id; it is not a built-in provider type (Q1 in README.md here).
+id: maas-openai
+display_name: RHOAI Models-as-a-Service
+description: RHOAI MaaS OpenAI-compatible gateway (body-based routing)
+# Schema: docs/how-it-works/providers/profiles.mdx; category inference as in
+# the shipped openai.yaml example profile.
+category: inference
+inference_capable: true
+
+credentials:
+  # MaaS API keys carry the sk-oai- prefix, are subscription-bound, and are
+  # sent as a bearer token on the authorization header (RHOAI 3.5 MaaS docs:
+  # docs-maas-govern-llm-access.txt:1359-1361, 3477-3499).
+  - name: api_key
+    description: MaaS API key (sk-oai-...), subscription-bound
+    # The workload client reads this env var. Inside the sandbox it holds only
+    # the opaque placeholder openshell:resolve:env:OPENAI_API_KEY; the
+    # supervisor substitutes the real value on requests that the profile
+    # allows (inference-routing-rhoai.md:88-90, 132-141).
+    env_vars: [OPENAI_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+# Lets `openshell provider create --from-existing` and
+# `openshell provider update --from-existing` find a locally configured
+# OPENAI_API_KEY (docs/how-it-works/providers/profiles.mdx:552-556).
+discovery:
+  credentials: [api_key]
+
+endpoints:
+  # The MaaS gateway route host, port 443 (TLS). Never reuse the shipped
+  # `openai` profile with OPENAI_BASE_URL pointed here: a provider whose
+  # base-URL config names a host outside its profile's endpoints is treated
+  # as endpointless and loses the profile-derived policy boundary
+  # (inference.mdx:130-134; crates/openshell-server/src/grpc/provider.rs:3537-3566).
+  - host: maas.apps.example.com
+    port: 443
+    protocol: rest
+    # Body-based routing is the recommended MaaS mode: standard
+    # /v1/chat/completions (and /v1/completions) with the model name in the
+    # request body; both modes apply the same subscription and rate-limit
+    # policies (docs-maas-govern-llm-access.txt:1351-1359, 165-166).
+    # GET /v1/models lists the models the caller's subscription covers
+    # (docs-maas-govern-llm-access.txt:3119-3122).
+    # Legacy per-model path routing (/llm/<model-name>/v1/...) is not allowed
+    # here; use body-based routing (docs-maas-govern-llm-access.txt:1356-1358).
+    rules:
+      - allow:
+          method: GET
+          path: /v1/models
+      - allow:
+          method: POST
+          path: /v1/chat/completions
+      - allow:
+          method: POST
+          path: /v1/completions
+    enforcement: enforce
+
+# Binaries allowed to call the endpoint (L7 binary matching). Keep this at the
+# canonical curl paths of the workload image and widen only per image; the
+# agent-ops guide resolves symlinks with `readlink -f` before listing
+# (inference-routing-rhoai.md:70-74). An SDK workload needs its actual
+# interpreter, e.g. /usr/bin/python3.* or /sandbox/.venv/** — see
+# docs/how-it-works/inference.mdx:40-47 for the Python example paths.
+binaries:
+  - /usr/bin/curl
+  - /usr/local/bin/curl
+
+# NOT a profile field — the model id. Provider attachment does not select or
+# rewrite a model (docs/how-it-works/inference.mdx:94-95): every request body
+# names the served model explicitly. The served id can differ from the
+# Kubernetes resource name; discover it with GET /v1/models from inside the
+# sandbox (inference-routing-rhoai.md:130-154). Placeholder for this repo:
+# MAAS_MODEL=<served-model-id>, supplied to configure-maas-provider.sh and to
+# the O13 validation calls.

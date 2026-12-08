@@ -1,0 +1,54 @@
+# O6 step 1: catalog channels for the two sandbox operators
+# Catalog: registry.redhat.io/redhat/redhat-operator-index:v4.22, rendered with
+# `opm render` into /tmp/o1-index.json (2026-12-07). Raw jq output below, verbatim.
+
+# $ jq -c 'select(.schema=="olm.channel" and (.package=="sandboxed-containers-operator" or .package=="agent-sandbox-operator")) | {package,name,entries:[.entries[].name]}' /tmp/o1-index.json
+{"package":"agent-sandbox-operator","name":"preview-0.9","entries":["agent-sandbox-operator.v0.9.0"]}
+{"package":"sandboxed-containers-operator","name":"preview-1.0","entries":["sandboxed-containers-operator.v1.0.2"]}
+{"package":"sandboxed-containers-operator","name":"preview-1.1","entries":["sandboxed-containers-operator.v1.0.2","sandboxed-containers-operator.v1.1.0"]}
+{"package":"sandboxed-containers-operator","name":"stable","entries":["sandboxed-containers-operator.v1.5.0","sandboxed-containers-operator.v1.5.1","sandboxed-containers-operator.v1.5.2","sandboxed-containers-operator.v1.5.3","sandboxed-containers-operator.v1.6.0","sandboxed-containers-operator.v1.7.0","sandboxed-containers-operator.v1.8.1","sandboxed-containers-operator.v1.9.0","sandboxed-containers-operator.v1.10.0","sandboxed-containers-operator.v1.10.1","sandboxed-containers-operator.v1.10.2","sandboxed-containers-operator.v1.10.3","sandboxed-containers-operator.v1.11.0","sandboxed-containers-operator.v1.11.1","sandboxed-containers-operator.v1.12.0","sandboxed-containers-operator.v1.12.1","sandboxed-containers-operator.v1.13.0","sandboxed-containers-operator.v1.13.1"]}
+{"package":"sandboxed-containers-operator","name":"stable-1.2","entries":["sandboxed-containers-operator.v1.2.2"]}
+{"package":"sandboxed-containers-operator","name":"stable-1.3","entries":["sandboxed-containers-operator.v1.3.3"]}
+
+# $ jq -c 'select(.schema=="olm.package" and (.name=="sandboxed-containers-operator" or .name=="agent-sandbox-operator")) | {name,defaultChannel}' /tmp/o1-index.json
+{"name":"agent-sandbox-operator","defaultChannel":"preview-0.9"}
+{"name":"sandboxed-containers-operator","defaultChannel":"stable"}
+
+# $ jq -c 'select(.schema=="olm.bundle" and (.package=="sandboxed-containers-operator" or .package=="agent-sandbox-operator")) | .name' /tmp/o1-index.json
+"agent-sandbox-operator.v0.9.0"
+"sandboxed-containers-operator.v1.0.2"
+"sandboxed-containers-operator.v1.1.0"
+"sandboxed-containers-operator.v1.2.2"
+"sandboxed-containers-operator.v1.3.3"
+"sandboxed-containers-operator.v1.5.0"
+"sandboxed-containers-operator.v1.5.1"
+"sandboxed-containers-operator.v1.5.2"
+"sandboxed-containers-operator.v1.5.3"
+"sandboxed-containers-operator.v1.6.0"
+"sandboxed-containers-operator.v1.7.0"
+"sandboxed-containers-operator.v1.8.1"
+"sandboxed-containers-operator.v1.9.0"
+"sandboxed-containers-operator.v1.10.0"
+"sandboxed-containers-operator.v1.10.1"
+"sandboxed-containers-operator.v1.10.2"
+"sandboxed-containers-operator.v1.10.3"
+"sandboxed-containers-operator.v1.11.0"
+"sandboxed-containers-operator.v1.11.1"
+"sandboxed-containers-operator.v1.12.0"
+"sandboxed-containers-operator.v1.12.1"
+"sandboxed-containers-operator.v1.13.0"
+"sandboxed-containers-operator.v1.13.1"
+
+# Heads (entry no other entry replaces; last entry of each channel, skips: [] for all heads)
+# agent-sandbox-operator / preview-0.9     -> head agent-sandbox-operator.v0.9.0
+# sandboxed-containers-operator / stable   -> head sandboxed-containers-operator.v1.13.1
+# sandboxed-containers-operator / preview-1.0 -> head sandboxed-containers-operator.v1.0.2
+# sandboxed-containers-operator / preview-1.1 -> head sandboxed-containers-operator.v1.1.0
+# sandboxed-containers-operator / stable-1.2  -> head sandboxed-containers-operator.v1.2.2
+# sandboxed-containers-operator / stable-1.3  -> head sandboxed-containers-operator.v1.3.3
+
+# O6 decisions (also in repo/operators/README.md):
+# - OSC 1.13.x is delivered by the default channel `stable`
+#   (head sandboxed-containers-operator.v1.13.1; 1.13.1 replaces 1.13.0 in-channel).
+# - Agent Sandbox 0.9.x is delivered by the default channel `preview-0.9`
+#   (head agent-sandbox-operator.v0.9.0; the only bundle in the package).

@@ -1,0 +1,16 @@
+---
+# OperatorGroup for the OpenShift sandboxed containers operator.
+# Own-namespace (single targetNamespace = the operator namespace), exactly as the
+# docs install it: docs-osc113-bare-metal.txt:495-510 (osc-operatorgroup.yaml).
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  # Name and namespace from docs-osc113-bare-metal.txt:500-501.
+  name: sandboxed-containers-operator-group
+  namespace: openshift-sandboxed-containers-operator
+spec:
+  # Own-namespace install: targetNamespaces lists only the operator namespace
+  # (docs-osc113-bare-metal.txt:503-504). The KataConfig CR itself is
+  # cluster-scoped, so no all-namespaces OperatorGroup is needed.
+  targetNamespaces:
+    - openshift-sandboxed-containers-operator

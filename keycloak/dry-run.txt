@@ -1,0 +1,51 @@
+Configuring OpenShell OIDC objects:
+  Keycloak:     https://keycloak.example.com
+  Realm:        openshell (created if missing)
+  Namespace:    openshell-team
+  Console host: console.apps.example.com
+  Admin user:   openshell-admin (realm master)
+  Audience:     openshell-api-openshell-team
+  Dashboard:    openshell-dashboard-openshell-team (callback https://console.apps.example.com/oauth2/callback)
+  CLI:          openshell-cli-openshell-team (public, PKCE)
+  Secret file:  secrets/dashboard-client-secret.txt
+Dry run: nothing will be changed or read from the server; the commands
+below assume a fresh realm. On an existing realm the GET probes find
+the objects and the create/update steps become keep/reconcile steps.
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config config truststore /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem (PEM bundle)
+DRY-RUN: (login) KC_CLI_PASSWORD=<redacted> kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config config credentials --server https://keycloak.example.com --realm master --user openshell-admin
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get realms/openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create realms -s realm=openshell -s enabled=true -s displayName=OpenShell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get roles/openshell-admin -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create roles -r openshell -s name=openshell-admin
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get roles/openshell-user -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create roles -r openshell -s name=openshell-user
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get groups -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create groups -r openshell -s name=openshell-admins
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get-roles -r openshell --gname openshell-admins
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config add-roles -r openshell --gname openshell-admins --rolename openshell-admin
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get groups -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create groups -r openshell -s name=openshell-users
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get-roles -r openshell --gname openshell-users
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config add-roles -r openshell --gname openshell-users --rolename openshell-user
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients -r openshell --fields id,clientId
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create clients -r openshell -s clientId=openshell-api-openshell-team -s enabled=true -s protocol=openid-connect -s publicClient=true -s standardFlowEnabled=false -s directAccessGrantsEnabled=false
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients -r openshell --fields id,clientId
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create clients -r openshell -s clientId=openshell-dashboard-openshell-team -s enabled=true -s protocol=openid-connect -s publicClient=false -s standardFlowEnabled=true -s directAccessGrantsEnabled=false -s rootUrl=https://console.apps.example.com -s baseUrl=https://console.apps.example.com -s redirectUris=["https://console.apps.example.com/oauth2/callback"] -s webOrigins=["https://console.apps.example.com"] -s attributes={"post.logout.redirect.uris":"https://console.apps.example.com/*","pkce.code.challenge.method":"S256"}
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients/<dashboard-uuid> -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config update clients/<dashboard-uuid> -r openshell -s redirectUris=["https://console.apps.example.com/oauth2/callback"] -s webOrigins=["https://console.apps.example.com"] -s attributes={"post.logout.redirect.uris":"https://console.apps.example.com/*","pkce.code.challenge.method":"S256"} -s rootUrl=https://console.apps.example.com -s baseUrl=https://console.apps.example.com
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients/<dashboard-uuid>/protocol-mappers/models -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create clients/<dashboard-uuid>/protocol-mappers/models -r openshell -s name=openshell-api-audience -s protocol=openid-connect -s protocolMapper=oidc-audience-mapper -s config={"included.client.audience":"openshell-api-openshell-team","id.token.claim":"false","access.token.claim":"true"}
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients/<dashboard-uuid> -r openshell --fields clientId,defaultClientScopes
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get client-scopes -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config update clients/<dashboard-uuid>/default-client-scopes/<id-of-the-roles-scope> -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients -r openshell --fields id,clientId
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create clients -r openshell -s clientId=openshell-cli-openshell-team -s enabled=true -s protocol=openid-connect -s publicClient=true -s standardFlowEnabled=true -s directAccessGrantsEnabled=false -s redirectUris=["http://127.0.0.1/*","http://localhost/*"] -s attributes={"pkce.code.challenge.method":"S256"}
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients/<cli-uuid>/protocol-mappers/models -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config create clients/<cli-uuid>/protocol-mappers/models -r openshell -s name=openshell-api-audience -s protocol=openid-connect -s protocolMapper=oidc-audience-mapper -s config={"included.client.audience":"openshell-api-openshell-team","id.token.claim":"false","access.token.claim":"true"}
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients/<cli-uuid> -r openshell --fields clientId,defaultClientScopes
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get client-scopes -r openshell
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config update clients/<cli-uuid>/default-client-scopes/<id-of-the-roles-scope> -r openshell
+DRY-RUN: mkdir -p secrets (mode 0700)
+DRY-RUN: kcadm.sh --config /tmp/tmp.GQ9FwSrLxv/kcadm.config get clients/<dashboard-uuid>/client-secret -r openshell
+DRY-RUN: write the value from that response to secrets/dashboard-client-secret.txt (mode 0600; value not printed)
+Dry run complete; nothing was changed.

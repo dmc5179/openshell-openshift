@@ -1,0 +1,66 @@
+{
+  "namespace": "openshell",
+  "gateway": {
+    "chart": "oci://ghcr.io/nvidia/openshell/helm-chart",
+    "version": "0.1.7",
+    "values_files": [],
+    "database": {
+      "mode": "postgresql",
+      "uri_file": "secrets/gateway-db-uri.txt"
+    },
+    "images": {
+      "gateway": {
+        "registry": "quay.io",
+        "repository": "opendatahub/odh-openshell-gateway",
+        "digest": "sha256:8f7f886d53ad7d7a8338c4892662f160314f274d26fd7fddfe998a931535403f"
+      },
+      "supervisor": {
+        "registry": "quay.io",
+        "repository": "opendatahub/odh-openshell-supervisor",
+        "digest": "sha256:ad503ffb861a658243405957c2d629d06dae505f3370e43ac35176125d8a1326"
+      },
+      "sandboxRuntime": {
+        "registry": "quay.io",
+        "repository": "opendatahub/odh-openshell-sandbox",
+        "digest": "sha256:8e63d230ea4950d9b0be9e173b400c9b11f9a898bea16bc1085c52a041601e7c"
+      },
+      "sandbox": {
+        "repository": "quay.io/opendatahub/odh-openshell-sandbox",
+        "digest": "sha256:8e63d230ea4950d9b0be9e173b400c9b11f9a898bea16bc1085c52a041601e7c"
+      }
+    }
+  },
+  "dashboard": {
+    "chart": "oci://quay.io/ai-openshell/charts/console",
+    "version": "0.1.5",
+    "values_files": [],
+    "images": {
+      "dashboard": {
+        "registry": "quay.io",
+        "repository": "opendatahub/odh-openshell-dashboard",
+        "digest": "sha256:cfb3b592c5909c7c1a5d5622f98a20bf8c503554d53b3441abb189140254450b"
+      },
+      "authProxy": {
+        "registry": "registry.access.redhat.com",
+        "repository": "hi/oauth2-proxy",
+        "digest": "sha256:fa4516e1c5bf6be0a7fc5291adc536e867951deee3449422a8bcfdef173c8edf"
+      }
+    }
+  },
+  "oidc": {
+    "provider": "keycloak-oidc",
+    "issuer": "https://keycloak.example.com/realms/openshell",
+    "client_id": "openshell-dashboard-openshell",
+    "client_secret_file": "secrets/dashboard-client-secret.txt",
+    "ca_file": "secrets/ingress-ca.crt",
+    "audience": "openshell-api-openshell",
+    "roles_claim": "realm_access.roles",
+    "admin_role": "openshell-admin",
+    "user_role": "openshell-user",
+    "allowed_roles": [
+      "openshell-admin",
+      "openshell-user"
+    ],
+    "scope": "openid email profile"
+  }
+}

@@ -1,0 +1,2221 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 OpenShell contributors
+# SPDX-License-Identifier: Apache-2.0
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["PyYAML==6.0.3"]
+# ///
+"""Behavioral tests with a simulated cluster; no network or cluster access."""
+
+import base64
+import copy
+import importlib.util
+import io
+import json
+import re
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+spec = importlib.util.spec_from_file_location(
+    "installer", Path(__file__).with_name("install.py")
+)
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
+
+
+def configuration(with_hosts=True):
+    config_path = (
+        Path(__file__).with_name("config-examples") / "config.example-sqlite.json"
+    )
+    config = json.loads(config_path.read_text())
+    if with_hosts:
+        # Keep the existing suite deterministic; the examples omit these.
+        config["gateway"]["host"] = "gateway-openshell-team.apps.example.com"
+        config["dashboard"]["host"] = "dashboard-openshell-team.apps.example.com"
+    config["gateway"]["version"] = "0.1.3"
+    config["dashboard"]["version"] = "0.1.7"
+    for section in ("gateway", "dashboard"):
+        for image in config[section].get("images", {}).values():
+            if "digest" in image:
+                image["digest"] = f"sha256:{'a' * 64}"
+    config["oidc"].pop("client_secret_file")
+    return config
+
+
+class FakeCluster(installer.Installer):
+    def __init__(self, config):
+        super().__init__(config, "10m", "test-context")
+        self.objects = {
+            ("crd", "sandboxes.agents.x-k8s.io"): {
+                "spec": {"versions": [{"name": "v1beta1", "served": True}]}
+            },
+            ("ingresses.config.openshift.io", "cluster"): {
+                "spec": {"domain": "apps.test.example.com"}
+            },
+        }
+        self.calls = []
+        self.releases = []
+        self.manifests = {}
+        self.fail_dashboard = False
+        self.storage = [
+            {
+                "metadata": {
+                    "name": "block",
+                    "annotations": {
+                        "storageclass.kubernetes.io/is-default-class": "true"
+                    },
+                }
+            }
+        ]
+        self.other_states = []
+        self.denied_permission = None
+        self.nodes = [
+            {
+                "status": {
+                    "nodeInfo": {"architecture": "amd64", "kernelVersion": "6.1.0"}
+                }
+            }
+        ]
+
+    def run(self, args, payload=None):
+        self.calls.append((args, payload))
+        if (
+            args[0] == "kubectl"
+            and "-n" in args
+            and "get" in args
+            and ("namespace", args[args.index("-n") + 1]) not in self.objects
+        ):
+            raise RuntimeError("namespace not found")
+        if "can-i" in args:
+            return (
+                "no"
+                if self.denied_permission and self.denied_permission in args
+                else "yes"
+            )
+        if "storageclasses" in args:
+            return json.dumps({"items": self.storage})
+        if "nodes" in args:
+            return json.dumps({"items": self.nodes})
+        if "--all-namespaces" in args:
+            return json.dumps({"items": self.other_states})
+        if args[:2] == ["helm", "pull"]:
+            destination = Path(args[args.index("--destination") + 1])
+            (destination / "chart.tgz").write_bytes(b"fake")
+            return ""
+        if args[:2] == ["helm", "list"]:
+            offset = int(args[args.index("--offset") + 1])
+            return json.dumps(self.releases[offset : offset + 256])
+        if args[:3] == ["helm", "get", "manifest"]:
+            return self.manifests.get(args[3], "")
+        if args[:2] == ["helm", "upgrade"]:
+            if self.fail_dashboard and "openshell-dashboard" in args:
+                raise RuntimeError("dashboard failed")
+            self.objects[("secret", "openshell-client-tls")] = {
+                "data": {"ca.crt": "Y2E="}
+            }
+            self.objects[("route", args[3])] = {
+                "status": {
+                    "ingress": [
+                        {"conditions": [{"type": "Admitted", "status": "True"}]}
+                    ]
+                }
+            }
+            if not any(r["name"] == args[3] for r in self.releases):
+                self.releases.append(
+                    {
+                        "name": args[3],
+                        "chart": "helm-chart-0.1.3"
+                        if args[3] == "openshell"
+                        else "openshell-dashboard-0.1.0",
+                    }
+                )
+        elif "get" in args and "--raw" not in args:
+            start = args.index("get")
+            obj = self.objects.get(tuple(args[start + 1 : start + 3]))
+            return json.dumps(obj) if obj is not None else ""
+        elif "create" in args:
+            obj = json.loads(payload)
+            key = (obj["kind"].lower(), obj["metadata"]["name"])
+            if key in self.objects:
+                raise RuntimeError("already exists")
+            self.objects[key] = obj
+        return ""
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = configuration()
+
+    def load(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        return installer.load_config(path)
+
+    def cluster(self):
+        secret = self.root / "client.txt"
+        secret.write_text("a-secret-that-must-not-appear-in-argv\n")
+        # Config-relative (SR-08): load_config resolves it beside the config.
+        self.config["oidc"]["client_secret_file"] = "client.txt"
+        return FakeCluster(self.load())
+
+    def database_config(self, mode="postgresql", uri=None):
+        if mode == "postgresql":
+            value = (
+                uri
+                if uri is not None
+                else "postgresql://openshell:secret@db.example.com:5432/openshell"
+            )
+            (self.root / "gateway-db-uri.txt").write_text(value + "\n")
+        self.config["gateway"]["database"] = {"mode": mode}
+        if mode == "postgresql":
+            self.config["gateway"]["database"]["uri_file"] = "gateway-db-uri.txt"
+        return self.config
+
+    def test_rejects_unpinned_versions_and_unknown_keys(self):
+        for version in (
+            "latest",
+            "0.0.0",
+            "01.2.3",
+            "1.2.3-01",
+            ">=0.1.0",
+            "REPLACE_ME",
+        ):
+            with self.subTest(version=version):
+                self.config["gateway"]["version"] = version
+                with self.assertRaises(ValueError):
+                    self.load()
+        self.config = configuration()
+        self.config["oidc"]["client_secret"] = "never-inline"
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            self.load()
+
+    def test_pinned_downstream_and_new_release_versions(self):
+        for version in ("0.0.0-dev.e7fdd6b", "0.2.1", "1.2.3+rhaiv.5"):
+            self.config["gateway"]["version"] = version
+            self.assertEqual(self.load()["gateway"]["version"], version)
+
+    def test_rejects_invalid_image_digests(self):
+        for section, component in (
+            ("gateway", "gateway"),
+            ("gateway", "supervisor"),
+            ("gateway", "sandboxRuntime"),
+            ("gateway", "sandbox"),
+            ("dashboard", "dashboard"),
+        ):
+            with self.subTest(section=section, component=component):
+                self.config[section]["images"].setdefault(component, {})["digest"] = (
+                    "REPLACE_WITH_VERIFIED_IMAGE_DIGEST"
+                )
+                with self.assertRaisesRegex(ValueError, "digest must be sha256"):
+                    self.load()
+                self.config = configuration()
+        for digest in (
+            "sha256:abc123",
+            f"sha256:{'g' * 64}",
+            f"sha256:{'A' * 64}",
+            f"sha512:{'a' * 64}",
+        ):
+            with self.subTest(digest=digest):
+                self.config["gateway"]["images"]["gateway"]["digest"] = digest
+                with self.assertRaisesRegex(ValueError, "digest must be sha256"):
+                    self.load()
+
+    def test_empty_image_digest_is_accepted_and_passed_to_chart_values(self):
+        image = self.config["gateway"]["images"]["gateway"]
+        image["digest"] = ""
+        image["tag"] = "v0.1.3-rhaiv.3"
+        gateway, _ = installer.chart_values(self.load())
+        self.assertEqual(gateway["gateway"]["image"], image)
+
+    def test_dashboard_role_warning_uses_rendered_chart_capability(self):
+        def manifest(role=None):
+            env = [{"name": "ADMIN_ROLE", "value": "openshell-admin"}]
+            if role is not None:
+                env.append({"name": "USER_ROLE", "value": role})
+            return json.dumps(
+                {
+                    "kind": "Deployment",
+                    "spec": {"template": {"spec": {"containers": [{"env": env}]}}},
+                }
+            )
+
+        for version in ("0.1.1", "0.0.0-dev.03995be"):
+            with self.subTest(version=version):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    installer.warn_if_dashboard_user_role_missing(
+                        manifest(), "openshell-user", version
+                    )
+                self.assertIn(version, stderr.getvalue())
+                self.assertIn(
+                    "did not render USER_ROLE='openshell-user'", stderr.getvalue()
+                )
+
+        for version in ("0.1.2", "0.0.0-dev.e7fdd6b"):
+            with self.subTest(version=version):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    installer.warn_if_dashboard_user_role_missing(
+                        manifest("openshell-user"), "openshell-user", version
+                    )
+                self.assertEqual(stderr.getvalue(), "")
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            installer.warn_if_dashboard_user_role_missing(manifest(), "user", "0.1.1")
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_yaml_overlays_merge_in_order_and_preserve_managed_values(self):
+        (self.root / "base.yaml").write_text(
+            "resources:\n  requests:\n    cpu: 100m\n    memory: 256Mi\n"
+        )
+        (self.root / "site.yaml").write_text(
+            "resources:\n  requests:\n    cpu: 200m\nimagePullSecrets:\n  - name: registry-creds\n"
+        )
+        self.config["gateway"]["values_files"] = ["base.yaml", "site.yaml"]
+        self.config["oidc"]["scope"] = "openid email profile offline_access"
+        gateway, dashboard = installer.chart_values(self.load())
+        self.assertEqual(
+            gateway["resources"]["requests"], {"cpu": "200m", "memory": "256Mi"}
+        )
+        self.assertEqual(gateway["imagePullSecrets"], [{"name": "registry-creds"}])
+        self.assertEqual(
+            gateway["server"]["sandboxNamespace"], self.config["namespace"]
+        )
+        self.assertEqual(
+            dashboard["oidc"]["scope"], "openid email profile offline_access"
+        )
+
+    def test_overlays_cannot_replace_authentication_or_namespace_contract(self):
+        for name, overlay in (
+            ("gateway", "server:\n  auth:\n    allowUnauthenticatedUsers: true"),
+            ("gateway", "server: null"),
+            ("gateway", "fullnameOverride: foreign"),
+            ("dashboard", "authProxy:\n  extraArgs: [--skip-auth-regex=.*]"),
+            ("dashboard", "networkPolicy:\n  enabled: false"),
+            ("dashboard", "oidc:\n  existingSecret: foreign"),
+        ):
+            with self.subTest(overlay=overlay):
+                self.config = configuration()
+                (self.root / "site.yaml").write_text(overlay)
+                self.config[name]["values_files"] = ["site.yaml"]
+                with self.assertRaises(ValueError):
+                    self.load()
+
+    def test_additional_ca_config_map_accepted_on_chart_0_1_7(self):
+        for version in ("0.1.7", "0.2.0"):
+            with self.subTest(version=version):
+                self.config = configuration()
+                (self.root / "site.yaml").write_text(
+                    "supervisor:\n"
+                    "  network:\n"
+                    "    additionalCaConfigMapName: openshell-ingress-ca\n"
+                )
+                self.config["gateway"]["version"] = version
+                self.config["gateway"]["values_files"] = ["site.yaml"]
+                gateway, _ = installer.chart_values(self.load())
+                self.assertEqual(
+                    gateway["supervisor"]["network"]["additionalCaConfigMapName"],
+                    "openshell-ingress-ca",
+                )
+
+    def test_additional_ca_config_map_rejected_before_chart_0_1_7(self):
+        # A prerelease of 0.1.7 still sorts before the release that carries
+        # the value; the error must name the first chart that renders it.
+        for version in ("0.1.3", "0.1.6", "0.1.7-rc.1"):
+            with self.subTest(version=version):
+                self.config = configuration()
+                (self.root / "site.yaml").write_text(
+                    "supervisor:\n"
+                    "  network:\n"
+                    "    additionalCaConfigMapName: openshell-ingress-ca\n"
+                )
+                self.config["gateway"]["version"] = version
+                self.config["gateway"]["values_files"] = ["site.yaml"]
+                with self.assertRaisesRegex(ValueError, r"requires.*0\.1\.7"):
+                    self.load()
+
+    def test_additional_ca_config_map_rejects_invalid_names(self):
+        for literal in (
+            '"Openshell-Ingress-CA"',
+            '"openshell_ca"',
+            '"-leading-dash"',
+            '"trailing-dash-"',
+            f'"{"a" * 254}"',
+            '""',
+            "42",
+        ):
+            with self.subTest(literal=literal):
+                self.config = configuration()
+                (self.root / "site.yaml").write_text(
+                    "supervisor:\n"
+                    "  network:\n"
+                    f"    additionalCaConfigMapName: {literal}\n"
+                )
+                self.config["gateway"]["values_files"] = ["site.yaml"]
+                with self.assertRaisesRegex(
+                    ValueError, "additionalCaConfigMapName must be a ConfigMap name"
+                ):
+                    self.load()
+
+    def test_other_supervisor_values_stay_rejected(self):
+        for overlay in (
+            "supervisor:\n  image: registry.example.test/supervisor:v1\n",
+            "supervisor:\n  network:\n    enabled: false\n",
+            "supervisor:\n  resources: {}\n",
+        ):
+            with self.subTest(overlay=overlay):
+                self.config = configuration()
+                (self.root / "site.yaml").write_text(overlay)
+                self.config["gateway"]["values_files"] = ["site.yaml"]
+                with self.assertRaisesRegex(
+                    ValueError, "Unsupported or installer-owned Helm value"
+                ):
+                    self.load()
+
+    def test_config_relative_paths_reject_absolute_and_escaping_paths(self):
+        # SR-08: a config file from another party must not be able to name
+        # files outside the directory the config lives in.
+        def gateway_values_files(value):
+            self.config["gateway"]["values_files"] = [value]
+
+        def dashboard_values_files(value):
+            self.config["dashboard"]["values_files"] = [value]
+
+        def uri_file(value):
+            self.database_config()
+            self.config["gateway"]["database"]["uri_file"] = value
+
+        def client_secret_file(value):
+            self.config["oidc"]["client_secret_file"] = value
+
+        def ca_file(value):
+            self.config["oidc"]["ca_file"] = value
+
+        cases = (
+            ("gateway.values_files", gateway_values_files),
+            ("dashboard.values_files", dashboard_values_files),
+            ("gateway.database.uri_file", uri_file),
+            ("oidc.client_secret_file", client_secret_file),
+            ("oidc.ca_file", ca_file),
+        )
+        for key, apply in cases:
+            for value in (
+                "/etc/passwd",
+                "../outside.yaml",
+                "values/../../outside.yaml",
+            ):
+                with self.subTest(key=key, value=value):
+                    self.config = configuration()
+                    apply(value)
+                    with self.assertRaisesRegex(
+                        ValueError, "config file's directory"
+                    ):
+                        self.load()
+
+    def test_config_relative_paths_may_use_config_subdirectories(self):
+        (self.root / "values").mkdir()
+        (self.root / "values" / "site.yaml").write_text(
+            "supervisor:\n"
+            "  network:\n"
+            "    additionalCaConfigMapName: openshell-ingress-ca\n"
+        )
+        self.config["gateway"]["version"] = "0.1.7"
+        self.config["gateway"]["values_files"] = ["values/site.yaml"]
+        gateway, _ = installer.chart_values(self.load())
+        self.assertEqual(
+            gateway["supervisor"]["network"]["additionalCaConfigMapName"],
+            "openshell-ingress-ca",
+        )
+
+    def test_scope_and_system_namespace_validation(self):
+        for scope in (None, [], "profile email", "openid\nemail"):
+            self.config["oidc"]["scope"] = scope
+            with self.assertRaises(ValueError):
+                self.load()
+        self.config = configuration()
+        for ns in ("default", "openshift", "openshift-ingress", "kube-system"):
+            self.config["namespace"] = ns
+            with self.assertRaisesRegex(ValueError, "system namespace"):
+                self.load()
+
+    def test_preflight_storage_and_permissions_fail_before_mutation(self):
+        for issue in ("storage", "permission", "workspace-storage"):
+            cluster = self.cluster()
+            if issue == "storage":
+                cluster.storage = []
+            elif issue == "permission":
+                cluster.denied_permission = "deployments.apps"
+            else:
+                cluster.config["gateway"]["values"] = {
+                    "server": {"workspaceStorageClass": "missing"}
+                }
+            with self.subTest(issue=issue), self.assertRaises(ValueError):
+                cluster.install([], [])
+            self.assertFalse(
+                any(
+                    "create" in args and "can-i" not in args
+                    for args, _ in cluster.calls
+                )
+            )
+            self.assertFalse(
+                any(args[:2] == ["helm", "upgrade"] for args, _ in cluster.calls)
+            )
+
+    def test_postgresql_is_the_default_and_renders_a_deployment(self):
+        (self.root / installer.DB_URI_FILE).write_text(
+            "postgresql://openshell:secret@db.example.com:5432/openshell\n"
+        )
+        self.config["gateway"].pop("database")
+        config = self.load()
+        self.assertEqual(config["gateway"]["database"]["mode"], "postgresql")
+        self.assertEqual(
+            config["gateway"]["database"]["uri_file"],
+            # load_config() resolves the path, which differs from the TMPDIR
+            # alias on macOS (/var/folders -> /private/var/folders).
+            str((self.root / installer.DB_URI_FILE).resolve()),
+        )
+        gateway, _ = installer.chart_values(config)
+        self.assertEqual(gateway["workload"], {"kind": "deployment"})
+        self.assertEqual(gateway["server"]["externalDbSecret"], installer.DB_SECRET)
+        self.assertNotIn("dbUrl", gateway["server"])
+        self.assertEqual(gateway["replicaCount"], 1)
+
+    def test_sqlite_mode_keeps_chart_defaults_and_needs_no_uri_file(self):
+        config = self.load()
+        self.assertEqual(config["gateway"]["database"], {"mode": "sqlite"})
+        gateway, _ = installer.chart_values(config)
+        self.assertNotIn("workload", gateway)
+        self.assertNotIn("externalDbSecret", gateway["server"])
+        cluster = self.cluster()
+        self.assertIsNone(cluster.database_uri())
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertNotIn(("secret", installer.DB_SECRET), cluster.objects)
+
+    def test_database_configuration_validation(self):
+        (self.root / installer.DB_URI_FILE).write_text(
+            "postgresql://openshell:secret@db.example.com:5432/openshell\n"
+        )
+        cases = (
+            ({"mode": "mysql"}, "must be sqlite or postgresql"),
+            (
+                {"mode": "sqlite", "uri_file": installer.DB_URI_FILE},
+                "only valid for postgresql",
+            ),
+            (
+                {
+                    "mode": "postgresql",
+                    "uri": "postgresql://openshell:secret@db.example.com/db",
+                },
+                "Unknown configuration fields",
+            ),
+            (
+                {"mode": "postgresql", "uri_file": "missing.txt"},
+                "Missing or empty",
+            ),
+            ({"mode": None}, "must be sqlite or postgresql"),
+        )
+        for database, message in cases:
+            with self.subTest(database=database):
+                self.config = configuration()
+                self.config["gateway"]["database"] = database
+                with self.assertRaisesRegex(ValueError, message):
+                    self.load()
+        # `database` is optional for gateway alone; keep it rejected elsewhere.
+        with self.subTest(database="dashboard"):
+            self.config = configuration()
+            self.config["dashboard"]["database"] = {"mode": "sqlite"}
+            with self.assertRaisesRegex(ValueError, "Unknown configuration fields"):
+                self.load()
+
+    def test_database_uri_validation(self):
+        accepted = (
+            "postgres://openshell:secret@db.example.com:5432/openshell",
+            "postgresql://openshell:secret@db.example.com/openshell?sslmode=require",
+        )
+        url_error = "must be a postgresql:// or postgres:// URL with a host"
+        rejected = {
+            "mysql://openshell:secret@db.example.com/openshell": url_error,
+            "": "contains no URI",
+            "\n": "contains no URI",
+            "postgresql://openshell:secret@db.example.com/openshell#fragment": url_error,
+            "postgresql://openshell:sécrét@db.example.com/openshell": "must be ASCII",
+            "postgresql:///openshell": url_error,
+            "postgresql://": url_error,
+            "postgresql://[::1/openshell": url_error,
+            "postgresql://openshell:secret@db.example.com/openshell\nsecond line": (
+                "must be a single line"
+            ),
+            "postgresql://openshell:secret@db.example.com/openshell\rsecond": (
+                "must be a single line"
+            ),
+            "postgresql://openshell:secret@db.example.com/openshell\tsecond": (
+                "must be a single line"
+            ),
+        }
+        for uri in accepted:
+            with self.subTest(uri=uri):
+                self.config = configuration()
+                self.database_config(uri=uri)
+                self.assertEqual(self.cluster().database_uri(), uri.encode())
+        # --check renders charts without calling preflight, so load_config must
+        # reject a bad URI before the install would.
+        for uri, message in rejected.items():
+            with self.subTest(uri=uri):
+                self.config = configuration()
+                self.database_config(uri=uri)
+                with self.assertRaisesRegex(ValueError, re.escape(message)):
+                    self.load()
+        # The file can change between load and install; the install path
+        # validates it again.
+        self.config = configuration()
+        self.database_config()
+        cluster = self.cluster()
+        uri_path = Path(cluster.config["gateway"]["database"]["uri_file"])
+        for uri, message in rejected.items():
+            with self.subTest(phase="install", uri=uri):
+                uri_path.write_text(uri)
+                with self.assertRaisesRegex(ValueError, re.escape(message)):
+                    cluster.database_uri()
+
+    def test_database_secret_is_stdin_only_and_rotation_is_explicit(self):
+        self.database_config()
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        secret = cluster.objects[("secret", installer.DB_SECRET)]
+        uri = "postgresql://openshell:secret@db.example.com:5432/openshell"
+        self.assertEqual(base64.b64decode(secret["data"]["uri"]), uri.encode())
+        self.assertEqual(
+            secret["metadata"]["labels"][installer.OWNER], installer.OWNER_VALUE
+        )
+        self.assertEqual(
+            cluster.objects[("configmap", installer.INSTALL_STATE)]["data"][
+                "database-mode"
+            ],
+            "postgresql",
+        )
+        for args, _payload in cluster.calls:
+            self.assertNotIn("openshell:secret", " ".join(args))
+            self.assertNotIn("db.example.com", " ".join(args))
+
+        cluster.calls.clear()
+        cluster.adopt_existing = True
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertFalse(
+            any("create" in args and "can-i" not in args for args, _ in cluster.calls)
+        )
+
+        Path(cluster.config["gateway"]["database"]["uri_file"]).write_text(
+            "postgresql://openshell:other@db.example.com:5432/openshell\n"
+        )
+        before = copy.deepcopy(cluster.objects)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertEqual(cluster.objects, before)
+
+    def test_existing_database_secret_without_uri_key_is_rejected(self):
+        self.database_config()
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.objects[("secret", installer.DB_SECRET)] = {"data": {}}
+        before = copy.deepcopy(cluster.objects)
+        with self.assertRaisesRegex(ValueError, "missing the uri key"):
+            cluster.preflight()
+        self.assertEqual(cluster.objects, before)
+
+    def test_preflight_requires_the_additional_ca_config_map(self):
+        # AR-02: the chart mounts the ConfigMap as a non-optional volume, so
+        # preflight must refuse to install before it exists.
+        self.config["gateway"]["version"] = "0.1.7"
+        (self.root / "site.yaml").write_text(
+            "supervisor:\n"
+            "  network:\n"
+            "    additionalCaConfigMapName: openshell-ingress-ca\n"
+        )
+        self.config["gateway"]["values_files"] = ["site.yaml"]
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        with self.assertRaisesRegex(ValueError, "ingress-ca-configmap.sh"):
+            cluster.preflight()
+        # Read-only: the preflight must not create or patch anything.
+        self.assertFalse(
+            any("create" in args and "can-i" not in args for args, _ in cluster.calls)
+        )
+
+    def test_preflight_passes_when_the_additional_ca_config_map_exists(self):
+        self.config["gateway"]["version"] = "0.1.7"
+        (self.root / "site.yaml").write_text(
+            "supervisor:\n"
+            "  network:\n"
+            "    additionalCaConfigMapName: openshell-ingress-ca\n"
+        )
+        self.config["gateway"]["values_files"] = ["site.yaml"]
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.objects[("configmap", "openshell-ingress-ca")] = {
+            "data": {"ca.crt": "public-bundle"}
+        }
+        with redirect_stdout(io.StringIO()):
+            cluster.preflight()
+        self.assertTrue(
+            any(
+                "get" in args and "openshell-ingress-ca" in args
+                for args, _ in cluster.calls
+            )
+        )
+
+    def test_postgresql_install_into_new_namespace_creates_the_secret(self):
+        self.database_config()
+        cluster = self.cluster()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        secret = cluster.objects[("secret", installer.DB_SECRET)]
+        self.assertEqual(
+            base64.b64decode(secret["data"]["uri"]),
+            b"postgresql://openshell:secret@db.example.com:5432/openshell",
+        )
+        self.assertEqual(
+            secret["metadata"]["labels"][installer.OWNER], installer.OWNER_VALUE
+        )
+        self.assertEqual(output.getvalue().count("Database:"), 1)
+
+    def test_postgresql_storage_requirements(self):
+        self.database_config()
+        cluster = self.cluster()
+        cluster.storage = []
+        with self.assertRaisesRegex(ValueError, "workspaceStorageClass"):
+            cluster.preflight()
+        cluster.config["gateway"]["values"] = {
+            "server": {"workspaceStorageClass": "nfs"}
+        }
+        cluster.storage = [{"metadata": {"name": "nfs"}}]
+        cluster.preflight()
+
+        self.config = configuration()
+        cluster = self.cluster()
+        cluster.config["gateway"]["values"] = {
+            "server": {"workspaceStorageClass": "nfs"}
+        }
+        cluster.storage = [{"metadata": {"name": "nfs"}}]
+        with self.assertRaisesRegex(ValueError, "SQLite"):
+            cluster.preflight()
+
+    def test_postgresql_preflight_reports_storage_class_without_explaining(self):
+        self.database_config()
+        cluster = self.cluster()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cluster.cluster_checks(None)
+        self.assertIn("Default StorageClass: block\n", output.getvalue())
+        self.assertNotIn("workspace", output.getvalue().lower())
+
+        cluster.storage = [{"metadata": {"name": "custom"}}]
+        cluster.config["gateway"]["values"] = {
+            "server": {"workspaceStorageClass": "custom"}
+        }
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cluster.cluster_checks(None)
+        self.assertIn("Default StorageClass: none\n", output.getvalue())
+        self.assertIn("server.workspaceStorageClass: custom", output.getvalue())
+
+    def test_database_state_blocks_switching(self):
+        cluster = self.cluster()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.database_config()
+        cluster.config = self.load()
+        with self.assertRaisesRegex(ValueError, "Database backend differs"):
+            cluster.preflight()
+
+    def test_incomplete_installer_state_is_rejected(self):
+        # State without the full identity (for example from a pre-release
+        # installer) must not pass as a match: a missing database-mode would
+        # otherwise let a rerun switch backends without the guard.
+        self.config["gateway"].pop("database")
+        (self.root / installer.DB_URI_FILE).write_text(
+            "postgresql://openshell:secret@db.example.com:5432/openshell\n"
+        )
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}}
+        }
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}},
+            "data": {"gateway-host": cluster.config["gateway"]["host"]},
+        }
+        before = copy.deepcopy(cluster.objects)
+        with self.assertRaisesRegex(ValueError, "does not record database-mode"):
+            cluster.preflight()
+        self.assertEqual(cluster.objects, before)
+        for key in cluster.identity_state():
+            if key == "gateway-host":
+                continue  # checked earlier, as the hostname guard
+            data = cluster.identity_state()
+            del data[key]
+            cluster.objects[("configmap", installer.INSTALL_STATE)]["data"] = data
+            before = copy.deepcopy(cluster.objects)
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(ValueError, f"does not record {key}"),
+            ):
+                cluster.preflight()
+            self.assertEqual(cluster.objects, before)
+
+    def test_database_preflight_reports_without_creating_the_secret(self):
+        self.database_config()
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cluster.preflight()
+        self.assertIn("will be created", output.getvalue())
+        self.assertNotIn(("secret", installer.DB_SECRET), cluster.objects)
+
+    def test_cross_namespace_identity_reuse_is_rejected(self):
+        for field in ("oidc-audience", "oidc-client-id"):
+            cluster = self.cluster()
+            other = {
+                **cluster.identity_state(),
+                "oidc-audience": "other-api",
+                "oidc-client-id": "other-browser",
+            }
+            other[field] = cluster.identity_state()[field]
+            cluster.other_states = [
+                {
+                    "metadata": {"name": installer.INSTALL_STATE, "namespace": "other"},
+                    "data": other,
+                }
+            ]
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(ValueError, "distinct per-gateway"),
+            ):
+                cluster.preflight()
+        cluster.other_states[0]["data"]["oidc-issuer"] = (
+            "https://another-issuer.example"
+        )
+        cluster.preflight()
+
+    def test_identity_change_requires_migration(self):
+        cluster = self.cluster()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        cluster.config["oidc"]["audience"] = "different-api"
+        with self.assertRaisesRegex(ValueError, "identity.*changed"):
+            cluster.preflight()
+
+    def test_uninstalled_other_release_history_does_not_block_install(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.releases = [
+            {
+                "name": "retired-gateway",
+                "chart": "helm-chart-0.1.3",
+                "status": "uninstalled",
+            }
+        ]
+        cluster.manifests["retired-gateway"] = self.gateway_manifest()
+        cluster.preflight()
+        self.assertFalse(
+            any(args[:3] == ["helm", "get", "manifest"] for args, _ in cluster.calls)
+        )
+        cluster.objects[("secret", "openshell-server-tls")] = {"data": {}}
+        with self.assertRaisesRegex(ValueError, "--adopt-existing"):
+            cluster.preflight()
+
+    def test_preflight_rejects_credential_drift_without_changing_state(self):
+        cluster = self.cluster()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        before = copy.deepcopy(cluster.objects)
+        Path(cluster.config["oidc"]["client_secret_file"]).write_text("changed")
+        cluster.calls.clear()
+        with self.assertRaisesRegex(ValueError, "rotate"):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertEqual(cluster.objects, before)
+        self.assertFalse(
+            any("patch" in args and "can-i" not in args for args, _ in cluster.calls)
+        )
+
+    def test_preflight_mode_renders_and_checks_without_installing(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+
+        def run(_instance, args, payload=None):
+            self.assertIsNone(payload)
+            if args[:2] == ["helm", "pull"]:
+                (Path(args[args.index("--destination") + 1]) / "chart.tgz").write_bytes(
+                    b"fake"
+                )
+            return ""
+
+        output = io.StringIO()
+        with (
+            patch("sys.argv", ["install.py", "--config", str(path), "--preflight"]),
+            patch.object(installer.shutil, "which", return_value="tool"),
+            patch.object(installer.Installer, "run", run),
+            patch.object(installer.Installer, "preflight") as preflight,
+            patch.object(installer.Installer, "install") as install,
+            redirect_stdout(output),
+        ):
+            installer.main()
+        preflight.assert_called_once()
+        install.assert_not_called()
+        self.assertIn("Step 2/2: Running cluster preflight", output.getvalue())
+        self.assertIn(
+            "Cluster preflight passed; no installation resources were changed.",
+            output.getvalue(),
+        )
+
+    def test_rejects_invalid_oidc_and_namespace(self):
+        for section, key, value in (
+            ("oidc", "issuer", "http://issuer.example"),
+            ("oidc", "issuer", "https://user:password@issuer.example"),
+            ("oidc", "audience", configuration()["oidc"]["client_id"]),
+            ("oidc", "allowed_roles", ["admin"]),
+            ("gateway", "host", "gateway..example"),
+        ):
+            self.config = configuration()
+            self.config[section][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.load()
+        self.config = configuration()
+        self.config["namespace"] = "openshell/another"
+        with self.assertRaises(ValueError):
+            self.load()
+
+    def test_generated_connection_and_identity_contract(self):
+        gateway, dashboard = installer.chart_values(self.load())
+        self.assertIn(
+            "openshell.openshell-team.svc.cluster.local",
+            gateway["pkiInitJob"]["serverDnsNames"],
+        )
+        self.assertEqual(
+            dashboard["gateway"]["url"],
+            "grpcs://openshell.openshell-team.svc.cluster.local:8080",
+        )
+        self.assertEqual(
+            gateway["server"]["oidc"]["issuer"], dashboard["oidc"]["issuer"]
+        )
+        # The dashboard decides who is entitled from the same two role names
+        # the gateway enforces.
+        for role in ("adminRole", "userRole"):
+            self.assertEqual(dashboard["oidc"][role], gateway["server"]["oidc"][role])
+        self.assertFalse(gateway["server"]["tls"]["enableMtls"])
+        self.assertIsNone(gateway["securityContext"]["runAsUser"])
+
+    def test_image_overrides_project_into_chart_values(self):
+        for name, component, digit in (
+            ("gateway", "gateway", "a"),
+            ("gateway", "supervisor", "b"),
+            ("gateway", "sandboxRuntime", "c"),
+            ("dashboard", "dashboard", "d"),
+        ):
+            self.config[name]["images"][component] = {
+                "registry": "registry.example.com",
+                "repository": f"team/{component.lower()}",
+                "digest": f"sha256:{digit * 64}",
+            }
+        self.config["gateway"]["images"]["sandbox"] = {
+            "repository": "team/base-sandbox",
+            "tag": "24.04",
+        }
+        gateway, dashboard = installer.chart_values(self.load())
+        for name, component, values in (
+            ("gateway", "gateway", gateway),
+            ("gateway", "supervisor", gateway),
+            ("gateway", "sandboxRuntime", gateway),
+            ("gateway", "sandbox", gateway),
+            ("dashboard", "dashboard", dashboard),
+        ):
+            self.assertEqual(
+                values[component]["image"], self.config[name]["images"][component]
+            )
+
+    def test_sandbox_image_rejects_registry(self):
+        self.config["gateway"]["images"]["sandbox"] = {
+            "registry": "registry.example.com",
+            "repository": "team/base-sandbox",
+        }
+        with self.assertRaisesRegex(ValueError, "Unknown"):
+            self.load()
+
+    def test_existing_admin_namespace_preserves_metadata_and_targets_releases(self):
+        self.config["namespace"] = "research-team"
+        cluster = self.cluster()
+        namespace = {
+            "metadata": {
+                "name": cluster.ns,
+                "labels": {"team": "research"},
+                "annotations": {"openshift.io/sa.scc.uid-range": "1000100000/10000"},
+            },
+            "status": {"phase": "Active"},
+        }
+        cluster.objects[("namespace", cluster.ns)] = copy.deepcopy(namespace)
+        cluster.install(["gateway.tgz", "dashboard.tgz"], ["g.json", "d.json"])
+        # The admin namespace carries no installer marker, so reruns adopt it.
+        cluster.adopt_existing = True
+        cluster.install(["gateway.tgz", "dashboard.tgz"], ["g.json", "d.json"])
+        self.assertEqual(cluster.objects[("namespace", cluster.ns)], namespace)
+        self.assertEqual(
+            {r["name"] for r in cluster.releases}, {"openshell", "openshell-dashboard"}
+        )
+        for args, payload in cluster.calls:
+            if args[:2] == ["helm", "upgrade"]:
+                self.assertEqual(args[args.index("--namespace") + 1], "research-team")
+            if "create" in args and "can-i" not in args:
+                resource = json.loads(payload)
+                self.assertNotEqual(resource["kind"], "Namespace")
+                self.assertEqual(resource["metadata"]["namespace"], "research-team")
+        gateway, dashboard = installer.chart_values(cluster.config)
+        self.assertEqual(gateway["server"]["sandboxNamespace"], "research-team")
+        self.assertIn(
+            "openshell.research-team.svc", gateway["pkiInitJob"]["serverDnsNames"]
+        )
+        self.assertEqual(
+            dashboard["gateway"]["url"],
+            "grpcs://openshell.research-team.svc.cluster.local:8080",
+        )
+
+    def test_namespace_override_validated_and_config_namespace_optional_with_override(
+        self,
+    ):
+        self.config.pop("namespace")
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        self.assertEqual(
+            installer.load_config(path, "admin-project")["namespace"], "admin-project"
+        )
+        with self.assertRaisesRegex(ValueError, "Invalid namespace"):
+            installer.load_config(path, "invalid/namespace")
+        with self.assertRaisesRegex(ValueError, "namespace"):
+            installer.load_config(path)
+
+    def test_existing_gateway_or_foreign_release_rejected_before_mutation(self):
+        for release in (
+            {"name": "another-gateway", "chart": "helm-chart-0.1.3"},
+            {"name": "openshell", "chart": "helm-chart-0.1.3"},
+            {"name": "openshell-dashboard", "chart": "other-chart-1.0.0"},
+        ):
+            with self.subTest(release=release):
+                cluster = self.cluster()
+                cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+                cluster.releases = [release]
+                with self.assertRaises(ValueError):
+                    cluster.install([], [])
+                self.assertFalse(
+                    any(
+                        ("create" in args and "can-i" not in args)
+                        or args[:2] == ["helm", "upgrade"]
+                        for args, _ in cluster.calls
+                    )
+                )
+
+    @staticmethod
+    def gateway_manifest(kind="StatefulSet", container=None):
+        return json.dumps(
+            {
+                "apiVersion": "apps/v1",
+                "kind": kind,
+                "metadata": {"name": "renamed-gateway"},
+                "spec": {
+                    "replicas": 0,
+                    "template": {
+                        "spec": {
+                            "containers": [
+                                container
+                                or {
+                                    "name": "openshell-gateway",
+                                    "image": "registry.example/custom/runtime:1.0",
+                                }
+                            ]
+                        }
+                    },
+                },
+            }
+        )
+
+    def test_repackaged_gateway_rejected_before_mutation(self):
+        for kind, status in (("StatefulSet", "deployed"), ("Deployment", "failed")):
+            with self.subTest(kind=kind, status=status):
+                cluster = self.cluster()
+                cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+                cluster.releases = [
+                    {"name": "team-gateway", "chart": "custom-1.0.0", "status": status}
+                ]
+                cluster.manifests["team-gateway"] = self.gateway_manifest(kind)
+                before = copy.deepcopy(cluster.objects)
+                with self.assertRaisesRegex(ValueError, "one gateway per namespace"):
+                    cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+                self.assertEqual(cluster.objects, before)
+                self.assertFalse(
+                    any(args[:2] == ["helm", "upgrade"] for args, _ in cluster.calls)
+                )
+
+    def test_gateway_executable_detected_with_renamed_container(self):
+        cluster = self.cluster()
+        cluster.manifests["custom"] = self.gateway_manifest(
+            container={
+                "name": "server",
+                "command": ["/usr/local/bin/openshell-gateway"],
+            }
+        )
+        self.assertTrue(cluster.release_has_gateway("custom"))
+
+    def test_unrelated_release_with_workload_is_preserved(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.releases = [{"name": "other-app", "chart": "custom-1.0.0"}]
+        cluster.manifests["other-app"] = self.gateway_manifest(
+            "Deployment", {"name": "web", "image": "registry.example/web:1.0"}
+        )
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertIn("other-app", [release["name"] for release in cluster.releases])
+
+    def test_invalid_release_manifest_stops_without_echoing_content(self):
+        cluster = self.cluster()
+        cluster.manifests["custom"] = "secret: [do-not-print-this"
+        with self.assertRaisesRegex(ValueError, "Cannot inspect manifest") as caught:
+            cluster.release_has_gateway("custom")
+        self.assertNotIn("do-not-print-this", str(caught.exception))
+
+    def test_conflict_on_later_release_page_is_detected(self):
+        cluster = self.cluster()
+        cluster.releases = [
+            {"name": f"other-{i}", "chart": "unrelated-1.0.0"} for i in range(256)
+        ]
+        cluster.releases.append(
+            {"name": "another-gateway", "chart": "helm-chart-0.1.3"}
+        )
+        with self.assertRaisesRegex(ValueError, "one gateway"):
+            cluster.check_releases(managed=True)
+
+    def test_terminating_namespace_is_rejected(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {},
+            "status": {"phase": "Terminating"},
+        }
+        with self.assertRaisesRegex(ValueError, "terminating"):
+            cluster.install([], [])
+
+    def test_preexisting_gateway_certificate_is_not_reused(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.objects[("secret", "openshell-server-tls")] = {
+            "data": {"tls.crt": "old"}
+        }
+        with self.assertRaisesRegex(ValueError, "--adopt-existing"):
+            cluster.install([], [])
+
+    def test_forged_installer_state_in_preexisting_namespace_requires_adoption(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}},
+            "data": cluster.identity_state(),
+        }
+        reusable = (*installer.PKI_SECRETS, installer.CREDENTIAL_KEK_SECRET)
+        for name in reusable:
+            cluster.objects[("secret", name)] = {"data": {"planted": "MQ=="}}
+        before = copy.deepcopy(cluster.objects)
+        with self.assertRaisesRegex(ValueError, "--adopt-existing") as raised:
+            cluster.preflight()
+        self.assertIn(f"configmap/{installer.INSTALL_STATE}", str(raised.exception))
+        for name in reusable:
+            self.assertIn(f"secret/{name}", str(raised.exception))
+        self.assertEqual(cluster.objects, before)
+        # The explicit flag is the administrator's assertion of ownership.
+        cluster.adopt_existing = True
+        cluster.preflight()
+
+    def test_preexisting_dashboard_oidc_secret_alone_requires_adoption(self):
+        # A planted cookie secret would otherwise be reused by the dashboard.
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.objects[("secret", installer.OIDC_SECRET)] = {
+            "data": {"planted": "MQ=="}
+        }
+        before = copy.deepcopy(cluster.objects)
+        with self.assertRaisesRegex(ValueError, "--adopt-existing") as raised:
+            cluster.preflight()
+        self.assertIn(f"secret/{installer.OIDC_SECRET}", str(raised.exception))
+        self.assertEqual(cluster.objects, before)
+
+    def test_namespace_owner_label_grants_ownership_without_adoption(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}}
+        }
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}},
+            "data": cluster.identity_state(),
+        }
+        cluster.preflight()
+
+    def test_namespace_annotation_does_not_grant_ownership(self):
+        # Only the owner label on the Namespace proves the installer created it.
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {
+                "annotations": {
+                    "openshell.ai/installer-gateway-host": cluster.config["gateway"][
+                        "host"
+                    ]
+                }
+            }
+        }
+        cluster.objects[("configmap", installer.INSTALL_STATE)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}},
+            "data": cluster.identity_state(),
+        }
+        with self.assertRaisesRegex(ValueError, "--adopt-existing"):
+            cluster.preflight()
+
+    def test_owned_namespace_without_state_requires_adoption(self):
+        # A deleted state ConfigMap must not let a rerun reuse orphaned certs.
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {
+            "metadata": {"labels": {installer.OWNER: installer.OWNER_VALUE}}
+        }
+        cluster.objects[("secret", "openshell-server-tls")] = {"data": {"old": "MQ=="}}
+        with self.assertRaisesRegex(ValueError, "--adopt-existing"):
+            cluster.preflight()
+        cluster.adopt_existing = True
+        cluster.preflight()
+
+    def test_installer_created_namespace_carries_the_ownership_label(self):
+        cluster = self.cluster()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        namespace = cluster.objects[("namespace", cluster.ns)]
+        self.assertEqual(
+            namespace["metadata"]["labels"][installer.OWNER], installer.OWNER_VALUE
+        )
+        # The rerun finds reusable objects, which would require adoption in an
+        # unowned namespace; the label proves ownership, so no flag is needed.
+        self.assertIn(("configmap", installer.INSTALL_STATE), cluster.objects)
+        self.assertIn(("secret", installer.OIDC_SECRET), cluster.objects)
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+
+    def test_adopt_existing_flag_is_forwarded_to_preflight(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        seen = []
+
+        def run(_instance, args, _payload=None):
+            if args[:2] == ["helm", "pull"]:
+                (Path(args[args.index("--destination") + 1]) / "chart.tgz").write_bytes(
+                    b"fake"
+                )
+            return ""
+
+        def preflight(instance):
+            seen.append(instance.adopt_existing)
+
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "install.py",
+                    "--config",
+                    str(path),
+                    "--preflight",
+                    "--adopt-existing",
+                ],
+            ),
+            patch.object(installer.shutil, "which", return_value="tool"),
+            patch.object(installer.Installer, "run", run),
+            patch.object(installer.Installer, "preflight", preflight),
+            redirect_stdout(io.StringIO()),
+        ):
+            installer.main()
+        self.assertEqual(seen, [True])
+
+    def test_missing_prerequisite_stops_before_mutation(self):
+        cluster = self.cluster()
+        cluster.objects.clear()
+        with self.assertRaisesRegex(ValueError, "Agent Sandbox"):
+            cluster.install([], [])
+        self.assertFalse(
+            any("create" in args and "can-i" not in args for args, _ in cluster.calls)
+        )
+
+    def test_install_order_context_and_secret_transport(self):
+        cluster = self.cluster()
+        cluster.install(["gateway.tgz", "dashboard.tgz"], ["g.json", "d.json"])
+        helm = [args for args, _ in cluster.calls if args[0] == "helm"]
+        self.assertEqual(
+            [args[3] for args in helm], ["openshell", "openshell-dashboard"]
+        )
+        for args, _ in cluster.calls:
+            self.assertNotIn("a-secret-that", " ".join(args))
+            self.assertIn("test-context", args)
+            self.assertNotIn("--atomic", args)
+            self.assertNotIn("delete", args)
+        data = cluster.objects[("secret", installer.OIDC_SECRET)]["data"]
+        self.assertEqual(
+            base64.b64decode(data["client-secret"]),
+            b"a-secret-that-must-not-appear-in-argv",
+        )
+        cookie = base64.b64decode(data["cookie-secret"]).decode()
+        self.assertEqual(len(base64.urlsafe_b64decode(cookie + "=")), 32)
+
+    def test_rerun_preserves_secrets_without_input_file(self):
+        cluster = self.cluster()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        before = copy.deepcopy(cluster.objects[("secret", installer.OIDC_SECRET)])
+        cluster.config["oidc"].pop("client_secret_file")
+        cluster.calls.clear()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertEqual(cluster.objects[("secret", installer.OIDC_SECRET)], before)
+        self.assertFalse(
+            any("create" in args and "can-i" not in args for args, _ in cluster.calls)
+        )
+
+    def test_first_install_requires_supplied_secret_even_with_existing_secret(self):
+        for supplied in (None, "different", "matching"):
+            with self.subTest(supplied=supplied):
+                cluster = self.cluster()
+                cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+                existing = {
+                    "data": {
+                        "client-secret": base64.b64encode(b"matching").decode(),
+                        "cookie-secret": base64.b64encode(b"existing-cookie").decode(),
+                    }
+                }
+                cluster.objects[("secret", installer.OIDC_SECRET)] = copy.deepcopy(
+                    existing
+                )
+                cluster.adopt_existing = True
+                path = Path(cluster.config["oidc"]["client_secret_file"])
+                if supplied is None:
+                    cluster.config["oidc"].pop("client_secret_file")
+                else:
+                    path.write_text(supplied)
+                before = copy.deepcopy(cluster.objects)
+                if supplied == "matching":
+                    cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+                    self.assertEqual(
+                        cluster.objects[("secret", installer.OIDC_SECRET)], existing
+                    )
+                else:
+                    expected = (
+                        "required for the first install"
+                        if supplied is None
+                        else "rotate"
+                    )
+                    with self.assertRaisesRegex(ValueError, expected):
+                        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+                    self.assertEqual(cluster.objects, before)
+
+    def test_new_namespace_preflight_checks_files_without_namespaced_reads(self):
+        (self.root / "issuer.pem").write_text("test CA")
+        self.config["oidc"]["ca_file"] = "issuer.pem"
+        cluster = self.cluster()
+        before = copy.deepcopy(cluster.objects)
+        self.assertIsNone(cluster.preflight())
+        self.assertEqual(cluster.objects, before)
+        self.assertFalse(
+            any("-n" in args and "get" in args for args, _ in cluster.calls)
+        )
+        path = Path(cluster.config["oidc"]["client_secret_file"])
+        secret = path.read_text()
+        path.write_text("\n")
+        with self.assertRaisesRegex(ValueError, "contains no secret"):
+            cluster.preflight()
+        self.assertEqual(cluster.objects, before)
+        path.write_text(secret)
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertIn(("namespace", cluster.ns), cluster.objects)
+        self.assertIn(("secret", installer.OIDC_SECRET), cluster.objects)
+        self.assertIn(("configmap", installer.OIDC_CA), cluster.objects)
+
+    def test_changed_gateway_host_requires_certificate_migration(self):
+        cluster = self.cluster()
+        cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        cluster.config["gateway"]["host"] = "other.apps.example.com"
+        cluster.calls.clear()
+        with self.assertRaisesRegex(ValueError, "certificate migration"):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertFalse(
+            any(
+                args[0] == "helm" or ("create" in args and "can-i" not in args)
+                for args, _ in cluster.calls
+            )
+        )
+
+    def test_different_secret_is_not_silently_rotated(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.credentials()
+        before = copy.deepcopy(cluster.objects)
+        Path(cluster.config["oidc"]["client_secret_file"]).write_text("changed")
+        with self.assertRaisesRegex(ValueError, "rotate"):
+            cluster.credentials()
+        self.assertEqual(cluster.objects, before)
+
+    def test_private_ca_and_relative_path(self):
+        (self.root / "issuer.pem").write_text("test CA")
+        self.config["oidc"]["ca_file"] = "issuer.pem"
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        cluster.credentials()
+        gateway, dashboard = installer.chart_values(cluster.config)
+        self.assertEqual(
+            gateway["server"]["oidc"]["caConfigMapName"], installer.OIDC_CA
+        )
+        self.assertEqual(dashboard["oidc"]["caConfigMapName"], installer.OIDC_CA)
+        self.assertEqual(
+            cluster.objects[("configmap", installer.OIDC_CA)]["data"]["ca.crt"],
+            "test CA",
+        )
+
+    def test_dashboard_failure_keeps_gateway_and_credentials(self):
+        cluster = self.cluster()
+        cluster.fail_dashboard = True
+        with self.assertRaisesRegex(RuntimeError, "dashboard failed"):
+            cluster.install(["g.tgz", "d.tgz"], ["g.json", "d.json"])
+        self.assertIn(("namespace", cluster.ns), cluster.objects)
+        self.assertIn(("secret", installer.OIDC_SECRET), cluster.objects)
+        self.assertIn(("secret", "openshell-client-tls"), cluster.objects)
+        self.assertFalse(
+            any("delete" in args or "uninstall" in args for args, _ in cluster.calls)
+        )
+
+    def test_route_admission_waits_and_times_out(self):
+        cluster = self.cluster()
+        cluster.objects[("namespace", cluster.ns)] = {"metadata": {}}
+        admitted = {
+            "status": {
+                "ingress": [{"conditions": [{"type": "Admitted", "status": "True"}]}]
+            }
+        }
+        with (
+            patch.object(cluster, "get", side_effect=[{}, admitted]),
+            patch.object(installer.time, "sleep") as sleep,
+        ):
+            cluster.wait_for_route("openshell")
+            sleep.assert_called_once()
+        with (
+            patch.object(installer.time, "monotonic", side_effect=[0, 601]),
+            self.assertRaisesRegex(ValueError, "not admitted"),
+        ):
+            cluster.wait_for_route("openshell")
+
+    def test_render_failure_prevents_cluster_access(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        commands = []
+
+        def run(_instance, args, payload=None):
+            self.assertIsNone(payload)
+            commands.append(args)
+            if args[:2] == ["helm", "pull"]:
+                destination = Path(args[args.index("--destination") + 1])
+                (destination / "chart.tgz").write_bytes(b"fake")
+                return ""
+            raise RuntimeError("invalid chart values")
+
+        with (
+            patch("sys.argv", ["install.py", "--config", str(path)]),
+            patch.object(installer.shutil, "which", return_value="tool"),
+            patch.object(installer.Installer, "run", run),
+            self.assertRaisesRegex(RuntimeError, "invalid chart values"),
+        ):
+            installer.main()
+        self.assertTrue(all(args[0] == "helm" for args in commands))
+
+    def test_check_only_never_calls_kubectl(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        for chart in ("gateway", "dashboard"):
+            (self.root / chart).mkdir()
+            # Chart-directory mode requires the declared version to match.
+            (self.root / chart / "Chart.yaml").write_text(
+                f"version: {self.config[chart]['version']}\n"
+            )
+        argv = [
+            "install.py",
+            "--config",
+            str(path),
+            "--check",
+            "--namespace",
+            "render-project",
+            "--gateway-chart-directory",
+            str(self.root / "gateway"),
+            "--dashboard-chart-directory",
+            str(self.root / "dashboard"),
+        ]
+        with (
+            patch("sys.argv", argv),
+            patch.object(installer.shutil, "which", return_value="helm"),
+            patch.object(installer.Installer, "run", return_value="") as run,
+        ):
+            installer.main()
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][:2], ["helm", "template"])
+            args = call.args[0]
+            self.assertEqual(args[args.index("--namespace") + 1], "render-project")
+
+    def test_chart_directory_version_must_match_the_config(self):
+        # AR-05: a stale chart directory would silently drop values the
+        # configured release supports (e.g. additionalCaConfigMapName).
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        for chart, declared in (("gateway", "0.0.0"), ("dashboard", "9.9.9")):
+            (self.root / chart).mkdir()
+            (self.root / chart / "Chart.yaml").write_text(f"version: {declared}\n")
+        argv = [
+            "install.py",
+            "--config",
+            str(path),
+            "--check",
+            "--gateway-chart-directory",
+            str(self.root / "gateway"),
+            "--dashboard-chart-directory",
+            str(self.root / "dashboard"),
+        ]
+        with (
+            patch("sys.argv", argv),
+            patch.object(installer.shutil, "which", return_value="helm"),
+            patch.object(installer.Installer, "run", return_value=""),
+            self.assertRaisesRegex(
+                ValueError,
+                r"declares version '0\.0\.0'.*pins gateway chart version "
+                r"'0\.1\.3'",
+            ),
+        ):
+            installer.main()
+
+    def check_render(self, extra=(), manifest=""):
+        """Run --check with local source charts and return rendered value files.
+
+        Each chart renders as ``manifest``; stderr is kept in self.check_errors.
+        """
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        for chart in ("gateway", "dashboard"):
+            (self.root / chart).mkdir()
+            # Chart-directory mode requires the declared version to match.
+            (self.root / chart / "Chart.yaml").write_text(
+                f"version: {self.config[chart]['version']}\n"
+            )
+        rendered = []
+
+        def run(_instance, args, payload=None):
+            self.assertEqual(args[:2], ["helm", "template"])
+            self.assertIsNone(payload)
+            rendered.append(
+                json.loads(Path(args[args.index("--values") + 1]).read_text())
+            )
+            return manifest
+
+        argv = [
+            "install.py",
+            "--config",
+            str(path),
+            "--check",
+            "--gateway-chart-directory",
+            str(self.root / "gateway"),
+            "--dashboard-chart-directory",
+            str(self.root / "dashboard"),
+            *extra,
+        ]
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            patch("sys.argv", argv),
+            patch.object(installer.shutil, "which", return_value="helm"),
+            patch.object(installer.Installer, "run", run),
+            patch.object(
+                installer,
+                "current_context",
+                side_effect=AssertionError("--check resolved a kube context"),
+            ),
+            patch.object(
+                installer.Installer,
+                "apps_domain",
+                side_effect=AssertionError("--check accessed the cluster"),
+            ),
+            redirect_stdout(output),
+            redirect_stderr(errors),
+        ):
+            installer.main()
+        self.check_errors = errors.getvalue()
+        return rendered, output.getvalue()
+
+    def test_example_configs_omit_context_and_hosts(self):
+        examples = Path(__file__).with_name("config-examples")
+        for path in sorted(examples.glob("config.example*.json")):
+            raw = json.loads(path.read_text())
+            with self.subTest(path=path.name):
+                self.assertNotIn("context", raw)
+                self.assertNotIn("host", raw["gateway"])
+                self.assertNotIn("host", raw["dashboard"])
+
+    def test_pinned_example_configs_load(self):
+        examples = Path(__file__).with_name("config-examples")
+        for path in sorted(examples.glob("config.example-*.json")):
+            # The generic example keeps placeholders; only pinned examples load.
+            if "REPLACE_WITH" in path.read_text():
+                continue
+            with self.subTest(path=path.name):
+                target = self.root / path.name
+                target.write_text(path.read_text())
+                (self.root / "dashboard-client-secret.txt").write_text("secret\n")
+                (self.root / "ingress-ca.crt").write_text("test CA\n")
+                (self.root / "gateway-db-uri.txt").write_text(
+                    "postgresql://openshell:secret@db.example.com:5432/openshell\n"
+                )
+                config = installer.load_config(target)
+                installer.resolve_hosts(config, "apps.example.com")
+                self.assertNotEqual(
+                    config["gateway"]["host"], config["dashboard"]["host"]
+                )
+
+    def test_example_filenames_name_the_database_mode(self):
+        examples = Path(__file__).with_name("config-examples")
+        for path in sorted(examples.glob("config.example*.json")):
+            database = json.loads(path.read_text())["gateway"]["database"]
+            expected = "sqlite" if "sqlite" in path.name else "postgresql"
+            with self.subTest(path=path.name):
+                self.assertEqual(database["mode"], expected)
+
+    def test_resolve_hosts_derives_namespace_qualified_hosts(self):
+        self.config = configuration(with_hosts=False)
+        config = self.load()
+        installer.resolve_hosts(config, "apps.cluster.example.com")
+        self.assertEqual(
+            config["gateway"]["host"],
+            "gateway-openshell-team.apps.cluster.example.com",
+        )
+        self.assertEqual(
+            config["dashboard"]["host"],
+            "dashboard-openshell-team.apps.cluster.example.com",
+        )
+        gateway, dashboard = installer.chart_values(config)
+        self.assertEqual(gateway["openshiftRoute"]["host"], config["gateway"]["host"])
+        self.assertEqual(
+            gateway["pkiInitJob"]["serverDnsNames"][0], config["gateway"]["host"]
+        )
+        self.assertEqual(
+            dashboard["openshiftRoute"]["host"], config["dashboard"]["host"]
+        )
+
+    def test_resolve_hosts_keeps_explicit_host_and_derives_other(self):
+        config = self.load()
+        config["dashboard"].pop("host")
+        installer.resolve_hosts(config, "apps.cluster.example.com")
+        self.assertEqual(
+            config["gateway"]["host"], "gateway-openshell-team.apps.example.com"
+        )
+        self.assertEqual(
+            config["dashboard"]["host"],
+            "dashboard-openshell-team.apps.cluster.example.com",
+        )
+
+    def test_resolve_hosts_enforces_distinctness_after_derivation(self):
+        config = self.load()
+        config["dashboard"]["host"] = config["gateway"]["host"]
+        with self.assertRaisesRegex(ValueError, "distinct hosts"):
+            installer.resolve_hosts(config)
+
+    def test_resolve_main_hosts_uses_the_cluster_domain(self):
+        config = configuration(with_hosts=False)
+        placeholders = installer.resolve_main_hosts(
+            config, False, None, lambda: "apps.test.example.com"
+        )
+        self.assertFalse(placeholders)
+        self.assertEqual(
+            config["gateway"]["host"],
+            "gateway-openshell-team.apps.test.example.com",
+        )
+        self.assertEqual(
+            config["dashboard"]["host"],
+            "dashboard-openshell-team.apps.test.example.com",
+        )
+
+    def test_resolve_main_hosts_skips_the_cluster_with_explicit_hosts(self):
+        config = configuration()
+        installer.resolve_main_hosts(
+            config, False, None, lambda: self.fail("looked up the cluster")
+        )
+
+    def test_resolve_main_hosts_uses_placeholders_for_check(self):
+        config = configuration(with_hosts=False)
+        self.assertTrue(installer.resolve_main_hosts(config, True, None, None))
+        self.assertEqual(
+            config["gateway"]["host"],
+            "gateway-openshell-team.apps.example.com",
+        )
+
+    def test_resolve_main_hosts_uses_apps_domain_for_check(self):
+        config = configuration(with_hosts=False)
+        self.assertFalse(
+            installer.resolve_main_hosts(config, True, "apps.cluster.example.com", None)
+        )
+        self.assertEqual(
+            config["gateway"]["host"],
+            "gateway-openshell-team.apps.cluster.example.com",
+        )
+
+    def test_main_install_derives_hosts_and_passes_cli_context(self):
+        self.config = configuration(with_hosts=False)
+        secret = self.root / "client.txt"
+        secret.write_text("a-secret-that-must-not-appear-in-argv\n")
+        self.config["oidc"]["client_secret_file"] = "client.txt"
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        clusters = []
+
+        def factory(
+            config, _timeout, context=None, _config_dir=None, adopt_existing=False
+        ):
+            cluster = FakeCluster(config)
+            cluster._context = context
+            cluster.adopt_existing = adopt_existing
+            clusters.append(cluster)
+            return cluster
+
+        argv = [
+            "install.py",
+            "--config",
+            str(path),
+            "--context",
+            "cli-ctx",
+        ]
+        with (
+            patch("sys.argv", argv),
+            patch.object(installer.shutil, "which", return_value="tool"),
+            patch.object(installer, "Installer", side_effect=factory),
+            redirect_stdout(io.StringIO()),
+        ):
+            installer.main()
+        cluster = clusters[0]
+        self.assertEqual(
+            cluster.config["gateway"]["host"],
+            "gateway-openshell-team.apps.test.example.com",
+        )
+        self.assertEqual(
+            cluster.config["dashboard"]["host"],
+            "dashboard-openshell-team.apps.test.example.com",
+        )
+        for args, _ in cluster.calls:
+            if args[0] == "kubectl":
+                self.assertIn("cli-ctx", args)
+            if args[0] == "helm" and args[1] in ("upgrade", "list", "get"):
+                self.assertIn("cli-ctx", args)
+
+    def test_resolve_hosts_rejects_invalid_derived_host(self):
+        self.config = configuration(with_hosts=False)
+        config = self.load()
+        with self.assertRaisesRegex(ValueError, "Invalid gateway.host"):
+            installer.resolve_hosts(config, "apps_bad.example.com")
+
+    def test_namespace_override_changes_derived_hosts(self):
+        self.config = configuration(with_hosts=False)
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        config = installer.load_config(path, "research-team")
+        installer.resolve_hosts(config, "apps.cluster.example.com")
+        self.assertEqual(
+            config["gateway"]["host"],
+            "gateway-research-team.apps.cluster.example.com",
+        )
+        self.assertEqual(
+            config["dashboard"]["host"],
+            "dashboard-research-team.apps.cluster.example.com",
+        )
+
+    def test_derived_host_rejects_namespace_beyond_the_label_limit(self):
+        self.config = configuration(with_hosts=False)
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        namespace = "n" * 54
+        config = installer.load_config(path, namespace)
+        with self.assertRaisesRegex(
+            ValueError,
+            r"63-character DNS limit; set dashboard\.host explicitly",
+        ):
+            installer.resolve_hosts(config, "apps.cluster.example.com")
+
+    def test_derived_host_allows_namespace_at_the_label_limit(self):
+        self.config = configuration(with_hosts=False)
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        namespace = "n" * 53
+        config = installer.load_config(path, namespace)
+        installer.resolve_hosts(config, "apps.cluster.example.com")
+        self.assertEqual(
+            config["dashboard"]["host"],
+            f"dashboard-{namespace}.apps.cluster.example.com",
+        )
+
+    def test_derived_host_rejects_host_beyond_the_total_length_limit(self):
+        self.config = configuration(with_hosts=False)
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        config = installer.load_config(path, "team")
+        domain = ".".join(["d" * 60] * 4)
+        with self.assertRaisesRegex(
+            ValueError,
+            r"253-character DNS limit; set gateway\.host explicitly",
+        ):
+            installer.resolve_hosts(config, domain)
+
+    def test_apps_domain_reads_openshift_ingress(self):
+        self.assertEqual(self.cluster().apps_domain(), "apps.test.example.com")
+
+    def test_apps_domain_missing_is_rejected(self):
+        cluster = self.cluster()
+        cluster.objects[("ingresses.config.openshift.io", "cluster")] = {"spec": {}}
+        with self.assertRaisesRegex(ValueError, "apps domain"):
+            cluster.apps_domain()
+
+    def test_installer_does_not_resolve_context_on_construction(self):
+        config = self.load()
+        with patch.object(
+            installer,
+            "current_context",
+            side_effect=AssertionError("resolved eagerly"),
+        ):
+            cluster = installer.Installer(config, "10m")
+        self.assertIsNone(cluster._context)
+
+    def test_default_context_is_resolved_once_and_used_for_kubectl_and_helm(self):
+        self.config = configuration(with_hosts=False)
+        with patch.object(
+            installer, "current_context", return_value="current-context"
+        ) as current:
+            cluster = self.cluster()
+            cluster._context = None
+            installer.resolve_hosts(cluster.config, cluster.apps_domain())
+            cluster.install(["gateway.tgz", "dashboard.tgz"], ["g.json", "d.json"])
+        self.assertEqual(current.call_count, 1)
+        for args, _ in cluster.calls:
+            self.assertIn("current-context", args)
+
+    def test_cli_context_is_used_without_lookup(self):
+        with patch.object(
+            installer,
+            "current_context",
+            side_effect=AssertionError("looked up the current context"),
+        ):
+            self.assertEqual(
+                installer.Installer(self.load(), "10m", "cli-context").context,
+                "cli-context",
+            )
+
+    def test_current_context_reads_kubectl_stdout(self):
+        result = Mock(returncode=0, stdout="ctx\n")
+        with patch.object(installer.subprocess, "run", return_value=result):
+            self.assertEqual(installer.current_context(), "ctx")
+
+    def test_current_context_failure_is_clear(self):
+        for result in (
+            Mock(returncode=1, stdout="ctx\n"),
+            Mock(returncode=0, stdout="\n"),
+        ):
+            with (
+                self.subTest(returncode=result.returncode, stdout=result.stdout),
+                patch.object(installer.subprocess, "run", return_value=result),
+                self.assertRaisesRegex(ValueError, "current kubeconfig context"),
+            ):
+                installer.current_context()
+
+    def test_check_without_context_or_hosts_never_resolves_cluster(self):
+        self.config = configuration(with_hosts=False)
+        rendered, _ = self.check_render()
+        self.assertEqual(
+            rendered[0]["openshiftRoute"]["host"],
+            "gateway-openshell-team.apps.example.com",
+        )
+        self.assertEqual(
+            rendered[1]["openshiftRoute"]["host"],
+            "dashboard-openshell-team.apps.example.com",
+        )
+
+    def test_check_with_apps_domain_derives_hosts_offline(self):
+        self.config = configuration(with_hosts=False)
+        rendered, _ = self.check_render(["--apps-domain", "apps.cluster.example.com"])
+        self.assertEqual(
+            rendered[0]["openshiftRoute"]["host"],
+            "gateway-openshell-team.apps.cluster.example.com",
+        )
+        self.assertEqual(
+            rendered[1]["openshiftRoute"]["host"],
+            "dashboard-openshell-team.apps.cluster.example.com",
+        )
+
+    def test_check_skips_distinctness_for_placeholder_derived_hosts(self):
+        self.config = configuration(with_hosts=False)
+        self.config["gateway"]["host"] = "dashboard-openshell-team.apps.example.com"
+        rendered, _ = self.check_render()
+        self.assertEqual(
+            rendered[1]["openshiftRoute"]["host"],
+            "dashboard-openshell-team.apps.example.com",
+        )
+
+    def test_check_rejects_distinctness_with_apps_domain(self):
+        self.config = configuration(with_hosts=False)
+        self.config["gateway"]["host"] = (
+            "dashboard-openshell-team.apps.cluster.example.com"
+        )
+        with self.assertRaisesRegex(ValueError, "distinct hosts"):
+            self.check_render(["--apps-domain", "apps.cluster.example.com"])
+
+    def test_check_placeholder_hosts_follow_namespace_override(self):
+        self.config = configuration(with_hosts=False)
+        rendered, _ = self.check_render(["--namespace", "render-project"])
+        self.assertEqual(
+            rendered[0]["openshiftRoute"]["host"],
+            "gateway-render-project.apps.example.com",
+        )
+        self.assertEqual(
+            rendered[1]["openshiftRoute"]["host"],
+            "dashboard-render-project.apps.example.com",
+        )
+
+    def test_check_prints_render_step_and_success(self):
+        _, output = self.check_render()
+        self.assertIn("Rendering the gateway and dashboard charts", output)
+        self.assertIn("Both charts rendered successfully.", output)
+
+    def test_check_prints_placeholder_note_for_derived_hosts(self):
+        self.config = configuration(with_hosts=False)
+        _, output = self.check_render()
+        self.assertIn("rendered hosts are derived from apps.example.com", output)
+
+    def test_check_omits_placeholder_note_for_explicit_hosts(self):
+        self.config = configuration()
+        _, output = self.check_render()
+        self.assertNotIn("rendered hosts are derived from", output)
+
+    def test_check_omits_placeholder_note_with_apps_domain(self):
+        self.config = configuration(with_hosts=False)
+        _, output = self.check_render(["--apps-domain", "apps.cluster.example.com"])
+        self.assertNotIn("rendered hosts are derived from", output)
+
+    def test_unpinned_images_reads_container_and_gateway_config_images(self):
+        pinned = "registry.example.com/rhoai/gateway@sha256:" + "a" * 64
+        manifest = (
+            "kind: ConfigMap\n"
+            "data:\n"
+            "  gateway.toml: |\n"
+            f'    supervisor_image = "{pinned}"\n'
+            '    default_image = "quay.io/example/sandbox:v1"\n'
+            '    supervisor_image_pull_policy = "if_not_present"\n'
+            "---\n"
+            "kind: Deployment\n"
+            "spec:\n"
+            "  template:\n"
+            "    spec:\n"
+            "      containers:\n"
+            f'        - image: "{pinned}"\n'
+            "          imagePullPolicy: IfNotPresent\n"
+            "        - name: proxy\n"
+            "          image: quay.io/oauth2-proxy/oauth2-proxy:v7.6.0\n"
+        )
+        self.assertEqual(
+            installer.unpinned_images(manifest),
+            [
+                "quay.io/example/sandbox:v1",
+                "quay.io/oauth2-proxy/oauth2-proxy:v7.6.0",
+            ],
+        )
+
+    def test_check_warns_about_images_without_digest(self):
+        manifest = (
+            "kind: Deployment\n"
+            "spec:\n"
+            "  template:\n"
+            "    spec:\n"
+            "      containers:\n"
+            "        - image: quay.io/opendatahub/odh-openshell-gateway:v0.1.7\n"
+        )
+        _, output = self.check_render(manifest=manifest)
+        self.assertIn("Both charts rendered successfully.", output)
+        self.assertIn("1 rendered image(s) are not pinned by digest", self.check_errors)
+        self.assertIn(
+            "- quay.io/opendatahub/odh-openshell-gateway:v0.1.7", self.check_errors
+        )
+        self.assertIn("disconnected cluster", self.check_errors)
+
+    def test_check_does_not_warn_when_every_image_has_a_digest(self):
+        manifest = (
+            "kind: Deployment\n"
+            "spec:\n"
+            "  template:\n"
+            "    spec:\n"
+            "      containers:\n"
+            "        - image: registry.example.com/gateway@sha256:" + "b" * 64 + "\n"
+        )
+        self.check_render(manifest=manifest)
+        self.assertNotIn("not pinned by digest", self.check_errors)
+
+    def test_colorize_keeps_ansi_out_of_non_tty_output(self):
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+
+        with patch.dict(installer.os.environ, {}, clear=True):
+            self.assertEqual(
+                installer.colorize("text", "32", Tty()), "\033[32mtext\033[0m"
+            )
+            self.assertEqual(installer.colorize("text", "32", io.StringIO()), "text")
+        with patch.dict(installer.os.environ, {"NO_COLOR": "1"}):
+            self.assertEqual(installer.colorize("text", "32", Tty()), "text")
+
+    def test_apps_domain_flag_requires_check(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config))
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "install.py",
+                    "--config",
+                    str(path),
+                    "--preflight",
+                    "--apps-domain",
+                    "apps.example.com",
+                ],
+            ),
+            self.assertRaisesRegex(ValueError, "only supported with --check"),
+        ):
+            installer.main()
+
+    def test_derived_gateway_host_change_requires_migration(self):
+        self.config = configuration(with_hosts=False)
+        cluster = self.cluster()
+        installer.resolve_hosts(cluster.config, cluster.apps_domain())
+        cluster.install(["gateway.tgz", "dashboard.tgz"], ["g.json", "d.json"])
+        cluster.config["gateway"]["host"] = "other.apps.test.example.com"
+        with self.assertRaisesRegex(ValueError, "certificate migration"):
+            cluster.preflight()
+
+    def test_version_at_least_treats_prerelease_as_older(self):
+        self.assertTrue(installer.version_at_least("0.1.3", (0, 1, 3)))
+        self.assertTrue(installer.version_at_least("0.1.10", (0, 1, 3)))
+        self.assertTrue(installer.version_at_least("0.2.0", (0, 1, 3)))
+        self.assertFalse(installer.version_at_least("0.1.2", (0, 1, 3)))
+        # Prereleases sort before the release; warn conservatively.
+        self.assertFalse(installer.version_at_least("0.1.3-pre.5", (0, 1, 3)))
+
+    def legacy_kernel_output(self, version):
+        self.config["gateway"]["version"] = version
+        cluster = FakeCluster(self.load())
+        cluster.nodes = [
+            {
+                "status": {
+                    "nodeInfo": {
+                        "architecture": "amd64",
+                        "kernelVersion": "5.14.0-687.el9.x86_64",
+                    }
+                }
+            }
+        ]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cluster.cluster_checks(None)
+        return output.getvalue()
+
+    def test_legacy_kernel_note_for_fixed_release(self):
+        output = self.legacy_kernel_output("0.1.3")
+        self.assertIn("Note: node kernel(s) below 5.19", output)
+        self.assertIn(
+            "The legacy-kernel fixes are included in OpenShell 0.1.3 and later.",
+            output,
+        )
+        self.assertNotIn("Warning: node kernel(s) below 5.19", output)
+
+    def test_legacy_kernel_warning_names_configured_version(self):
+        output = self.legacy_kernel_output("0.1.2")
+        self.assertIn("Warning: node kernel(s) below 5.19", output)
+        self.assertIn("OpenShell 0.1.3 and later", output)
+        self.assertIn("gateway.version is 0.1.2", output)
+
+    def test_preflight_prints_and_accepts_amd64_cluster(self):
+        cluster = self.cluster()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cluster.cluster_checks(None)
+        self.assertIn("Node architectures: amd64", output.getvalue())
+
+    def test_preflight_rejects_non_amd64_clusters(self):
+        for arch in ("arm64", "unknown", None):
+            cluster = self.cluster()
+            node = {"status": {"nodeInfo": {"kernelVersion": "6.1.0"}}}
+            if arch is not None:
+                node["status"]["nodeInfo"]["architecture"] = arch
+            cluster.nodes = [
+                {
+                    "status": {
+                        "nodeInfo": {"architecture": "amd64", "kernelVersion": "6.1.0"}
+                    }
+                },
+                node,
+            ]
+            with (
+                self.subTest(arch=arch or "missing"),
+                self.assertRaisesRegex(ValueError, "amd64 clusters only"),
+                redirect_stdout(io.StringIO()),
+            ):
+                cluster.cluster_checks(None)
+
+    def test_next_steps_include_registration_and_sandbox_commands(self):
+        config = self.load()
+        steps = installer.next_steps(
+            config, "install-context", Path("/tmp/rhoai-config")
+        )
+        self.assertIn("1. Install the OpenShell CLI", steps)
+        self.assertIn(f"v{config['gateway']['version']}", steps)
+        self.assertIn("mirror/installer-host-bundle.md", steps)
+        self.assertIn("local", steps)
+        self.assertIn("limitation of the upstream installer", steps)
+        self.assertIn("2. Register the gateway", steps)
+        self.assertLess(
+            steps.index("1. Install the OpenShell CLI"),
+            steps.index("openshell gateway add"),
+        )
+        self.assertIn(
+            "kubectl --context install-context -n openshell-team "
+            "get secret openshell-client-tls",
+            steps,
+        )
+        self.assertIn(
+            "${XDG_CONFIG_HOME:-$HOME/.config}/openshell/gateways/openshell-team/mtls",
+            steps,
+        )
+        self.assertIn("openshell gateway add", steps)
+        self.assertIn("--name openshell-team", steps)
+        self.assertIn(f"--oidc-issuer {config['oidc']['issuer']}", steps)
+        self.assertIn("--oidc-client-id openshell-cli-openshell-team", steps)
+        self.assertIn("--oidc-audience openshell-api-openshell-team", steps)
+        self.assertIn("https://gateway-openshell-team.apps.example.com:443", steps)
+        self.assertIn("openshell status", steps)
+        self.assertIn("openshell sandbox create", steps)
+        self.assertIn("sign in as a user that holds the", steps)
+        self.assertIn(
+            f"admin role ({config['oidc']['admin_role']}) or user role", steps
+        )
+        self.assertIn(f"({config['oidc']['user_role']})", steps)
+        self.assertIn("The gateway rejects API calls from a", steps)
+        self.assertIn("user with neither role.", steps)
+        self.assertIn(
+            "An administrator must add users to a workspace before they can work there.",
+            steps,
+        )
+        self.assertIn("--workspace <name> or export", steps)
+        self.assertIn("OPENSHELL_WORKSPACE=<name>", steps)
+        self.assertNotIn("SSL_CERT_FILE", steps)
+
+    def test_next_steps_pin_the_cli_install_without_piping_to_a_shell(self):
+        # SR-13: prefer the pinned binary from the offline bundle or the
+        # release page; the URL stays only as a documented connected-host
+        # fallback and is never combined with a pipe into a shell.
+        config = self.load()
+        steps = installer.next_steps(
+            config, "install-context", Path("/tmp/rhoai-config")
+        )
+        self.assertIn("mirror/installer-host-bundle.md", steps)
+        self.assertIn(f"v{config['gateway']['version']}", steps)
+        self.assertIn("SHA-256", steps)
+        self.assertNotRegex(steps, r"\|\s*sh\b")
+        self.assertNotIn("| OPENSHELL_VERSION", steps)
+        fallback = [
+            line for line in steps.splitlines() if installer.CLI_INSTALL_URL in line
+        ]
+        self.assertEqual(len(fallback), 1)
+        self.assertNotIn("|", fallback[0])
+
+    def test_next_steps_use_the_configured_cli_client_id(self):
+        config = self.load()
+        config["oidc"]["cli_client_id"] = "custom-cli-client"
+        steps = installer.next_steps(
+            config, "install-context", Path("/tmp/rhoai-config")
+        )
+        self.assertIn("--oidc-client-id custom-cli-client", steps)
+
+    def test_next_steps_shell_quote_untrusted_values(self):
+        config = self.load()
+        config["oidc"]["issuer"] = "https://issuer.example.com/$(id)"
+        config["oidc"]["audience"] = "aud with space"
+        config["oidc"]["ca_file"] = "/tmp/ca;touch /tmp/x"
+        steps = installer.next_steps(
+            config, "ctx;touch /tmp/x", Path("/tmp/rhoai-config")
+        )
+        self.assertIn("kubectl --context 'ctx;touch /tmp/x'", steps)
+        self.assertIn("--oidc-issuer 'https://issuer.example.com/$(id)'", steps)
+        self.assertIn("--oidc-audience 'aud with space'", steps)
+        self.assertIn("'/tmp/ca;touch /tmp/x'", steps)
+
+    def test_next_steps_add_private_ca_bundle_when_configured(self):
+        config = self.load()
+        config["oidc"]["ca_file"] = "/tmp/ingress-ca.crt"
+        steps = installer.next_steps(
+            config, "install-context", Path("/tmp/rhoai-config")
+        )
+        self.assertIn("/tmp/ingress-ca.crt", steps)
+        self.assertIn("mkdir -p /tmp/rhoai-config", steps)
+        self.assertIn("export SSL_CERT_FILE=/tmp/rhoai-config/ca-bundle.pem", steps)
+
+    def test_system_ca_bundle_prefers_first_existing_candidate(self):
+        def exists(candidate):
+            return str(candidate) in (
+                "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/ssl/cert.pem",
+            )
+
+        with patch.object(installer.Path, "is_file", exists):
+            self.assertEqual(
+                installer.system_ca_bundle(), "/etc/ssl/certs/ca-certificates.crt"
+            )
+
+    def test_system_ca_bundle_is_none_when_no_candidate_exists(self):
+        with patch.object(installer.Path, "is_file", lambda _candidate: False):
+            self.assertIsNone(installer.system_ca_bundle())
+
+    def test_next_steps_use_the_detected_system_bundle(self):
+        config = self.load()
+        config["oidc"]["ca_file"] = "/tmp/ingress-ca.crt"
+        with patch.object(
+            installer, "system_ca_bundle", return_value="/etc/ssl/cert.pem"
+        ):
+            steps = installer.next_steps(
+                config, "install-context", Path("/tmp/rhoai-config")
+            )
+        self.assertIn("cat /etc/ssl/cert.pem \\", steps)
+        self.assertNotIn("Could not detect a system CA bundle", steps)
+
+    def test_next_steps_name_debian_and_macos_bundle_paths(self):
+        config = self.load()
+        config["oidc"]["ca_file"] = "/tmp/ingress-ca.crt"
+        with patch.object(
+            installer, "system_ca_bundle", return_value="/etc/ssl/cert.pem"
+        ):
+            steps = installer.next_steps(
+                config, "install-context", Path("/tmp/rhoai-config")
+            )
+        for label, path in installer.SYSTEM_CA_BUNDLES:
+            with self.subTest(label=label):
+                self.assertIn(path, steps)
+
+    def test_next_steps_use_placeholder_when_no_bundle_is_detected(self):
+        config = self.load()
+        config["oidc"]["ca_file"] = "/tmp/ingress-ca.crt"
+        with patch.object(installer, "system_ca_bundle", return_value=None):
+            steps = installer.next_steps(
+                config, "install-context", Path("/tmp/rhoai-config")
+            )
+        self.assertIn("Could not detect a system CA bundle", steps)
+        self.assertIn("cat <system-ca-bundle> \\", steps)
+
+
+if __name__ == "__main__":
+    unittest.main()

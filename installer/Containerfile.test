@@ -1,0 +1,3 @@
+FROM registry.access.redhat.com/ubi9/python-312
+RUN pip install --no-cache-dir PyYAML==6.0.3
+WORKDIR /w

@@ -1,0 +1,26 @@
+---
+# KataConfig for bare metal: installs the `kata` runtime class on worker nodes.
+# Docs: docs-osc113-bare-metal.txt:924-955 ("4.1. Create the KataConfig custom
+# resource", example-kataconfig.yaml). Only one KataConfig may exist per runtime;
+# apply EITHER this file OR 11-kataconfig-peerpods.yaml, never both.
+apiVersion: kataconfiguration.openshift.io/v1
+kind: KataConfig
+metadata:
+  # Name from the documented example (docs-osc113-bare-metal.txt:939).
+  name: example-kataconfig
+spec:
+  # Bare metal uses the built-in `kata` runtime, not peer pods
+  # (DESIGN.md decision 6; docs-osc113-bare-metal.txt:941).
+  enablePeerPods: false
+  # Check node eligibility (CPU/virt flags) before deploying kata, and label
+  # eligible nodes with feature.node.kubernetes.io/runtime.kata=true, optionally
+  # via the NFD operator (docs-osc113-bare-metal.txt:582-592). The doc example
+  # sets this to true (docs-osc113-bare-metal.txt:942).
+  checkNodeEligibility: true
+  # Operator log level (docs-osc113-bare-metal.txt:943).
+  logLevel: info
+  # Optional: install kata only on labelled nodes instead of all workers. Keep
+  # commented to target all worker nodes (docs-osc113-bare-metal.txt:944-951).
+  # kataConfigPoolSelector:
+  #   matchLabels:
+  #     <label_key>: '<label_value>'

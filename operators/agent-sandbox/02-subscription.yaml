@@ -1,0 +1,28 @@
+---
+# Subscription for the Red Hat build of Agent Sandbox operator (Technology
+# Preview, agents.x-k8s.io/v1beta1; docs-osc113-agent-sandbox.txt:358,534-535).
+# The 1.13 doc installs via the console (docs-osc113-agent-sandbox.txt:486-507);
+# the OLM fields below mirror the console selections:
+#   - "Installed Namespace: agent-sandbox-system" (:503)
+#   - "Installation mode: All namespaces on the cluster" (:501)
+#   - "Update approval: ... select Manual" (:505)
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: agent-sandbox-operator
+  namespace: agent-sandbox-system
+spec:
+  # Only channel in the v4.22 redhat-operators catalog for this package, and its
+  # default (catalog-channels.txt); DESIGN.md records 0.9.0 on preview-0.9.
+  channel: preview-0.9
+  # Manual approval so upgrades to this Technology Preview operator are reviewed
+  # first, per the doc's Manual option (docs-osc113-agent-sandbox.txt:505) and
+  # DESIGN.md decision 4.
+  installPlanApproval: Manual
+  name: agent-sandbox-operator
+  # Catalog source for the v4.22 redhat-operators index.
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  # Pinned to the only bundle in the channel (catalog-channels.txt):
+  # agent-sandbox-operator.v0.9.0.
+  startingCSV: agent-sandbox-operator.v0.9.0

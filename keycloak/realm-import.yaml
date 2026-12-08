@@ -1,0 +1,155 @@
+---
+# KeycloakRealmImport for a NEW dedicated "openshell" realm, applied to an
+# existing Red Hat build of Keycloak instance managed by the RHBK operator.
+#
+# Why this CR and not configure-openshell-clients.sh: use the CR only when the
+# realm does not exist yet. The RHBK operator guide is explicit:
+#   "The Realm Import CR only supports creation of new realms and does not
+#    update or delete those." (docs-rhbk-operator-guide.txt:907, and :905 for
+#    "will not be overwritten"). For an existing or shared realm, use the
+#    kcadm.sh script instead.
+#
+# Per docs-rhbk-operator-guide.txt:917-920: the CR goes in the same namespace
+# as the Keycloak CR, `spec.keycloakCRName` names that CR, and `spec.realm`
+# takes a full RealmRepresentation (the shape of a realm export). Check the
+# result with:
+#   oc get keycloakrealmimports/openshell-realm-import -o go-template='{{range .status.conditions}}CONDITION: {{.type}} STATUS: {{.status}} {{.message}}{{"\n"}}{{end}}'
+# (docs-rhbk-operator-guide.txt:947). Delete the CR after a successful import
+# so the operator cleans up its import Job and Pod
+# (docs-rhbk-operator-guide.txt:909).
+#
+# Secrets: the dashboard client is created WITHOUT a secret, so Keycloak
+# generates one at import time. Read it once afterwards (admin console ->
+# Clients -> openshell-dashboard-<ns> -> Credentials, or
+# `kcadm.sh get clients/<uuid>/client-secret -r openshell`,
+# docs-rhbk-server-admin-guide-26-6.txt:14434) and store it in
+# secrets/dashboard-client-secret.txt (mode 0600) for the installer's
+# oidc.client_secret_file. No secret material belongs in this file.
+#
+# Token lifetimes (DESIGN-keycloak.md section 4): uncomment the three realm
+# fields at the end of spec.realm to pin the design values (access token
+# 5 min, SSO idle 30 min, SSO max 10 h); otherwise the realm keeps the
+# Keycloak defaults (docs-rhbk-server-admin-guide-26-6.txt:5229, :5235, :5331).
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata:
+  name: openshell-realm-import
+spec:
+  # Name of the Keycloak CR in the same namespace
+  # (docs-rhbk-operator-guide.txt:917).
+  keycloakCRName: keycloak
+  realm:
+    realm: openshell
+    displayName: OpenShell
+    enabled: true
+    # Realm roles (docs-rhbk-server-admin-guide-26-6.txt:14300 shows the same
+    # objects via kcadm). Realm roles are realm-wide: anyone with
+    # openshell-admin can administer every gateway in this realm, so keep one
+    # realm per trust boundary (installer/keycloak-dev-guide.md:37-40).
+    roles:
+      realm:
+        - name: openshell-admin
+          description: OpenShell gateway administrator
+        - name: openshell-user
+          description: OpenShell gateway user
+    # Roles ride on groups; people (or LDAP/AD groups) join a group and
+    # inherit its roles (DESIGN-keycloak.md section 2). realmRoles are role
+    # names, as in a realm export.
+    groups:
+      - name: openshell-admins
+        path: /openshell-admins
+        realmRoles:
+          - openshell-admin
+      - name: openshell-users
+        path: /openshell-users
+        realmRoles:
+          - openshell-user
+    clients:
+      # Audience target only: users never log in with it, so every login flow
+      # is off. Newer Keycloak removed the bearer-only toggle; the public
+      # client with flows disabled is the working equivalent used by the dev
+      # guide (installer/keycloak-dev-guide.md:291-297).
+      - clientId: openshell-api-openshell-team
+        enabled: true
+        protocol: openid-connect
+        publicClient: true
+        standardFlowEnabled: false
+        directAccessGrantsEnabled: false
+      # Confidential client for the console (oauth2-proxy): standard flow
+      # only, PKCE S256, one callback URL, no direct access grants
+      # (installer/keycloak-dev-guide.md:301-316). No secret field: Keycloak
+      # generates one on import.
+      - clientId: openshell-dashboard-openshell-team
+        enabled: true
+        protocol: openid-connect
+        publicClient: false
+        standardFlowEnabled: true
+        directAccessGrantsEnabled: false
+        rootUrl: https://console.apps.example.com
+        baseUrl: https://console.apps.example.com
+        redirectUris:
+          - https://console.apps.example.com/oauth2/callback
+        webOrigins:
+          - https://console.apps.example.com
+        attributes:
+          post.logout.redirect.uris: https://console.apps.example.com/*
+          pkce.code.challenge.method: S256
+        protocolMappers:
+          # The gateway checks aud == openshell-api-<ns>; Keycloak only adds
+          # that audience through this mapper
+          # (installer/keycloak-dev-guide.md:340-342).
+          - name: openshell-api-audience
+            protocol: openid-connect
+            protocolMapper: oidc-audience-mapper
+            consentRequired: false
+            config:
+              included.client.audience: openshell-api-openshell-team
+              id.token.claim: "false"
+              access.token.claim: "true"
+      # Public CLI client: standard flow with PKCE S256, loopback redirects
+      # only, no direct access grants, no implicit flow, no device grant
+      # (device codes on a public client can be used for phishing,
+      # installer/keycloak-dev-guide.md:326-333). The redirect wildcard port
+      # is required: the CLI listens on 127.0.0.1 at a random port
+      # (installer/keycloak-dev-guide.md:330-332).
+      # CLI client: namespace-qualified to match the installer's default
+      # (install.py cli_client_id(): oidc.cli_client_id or
+      # "openshell-cli-<namespace>"; configure-openshell-clients.sh uses the
+      # same default, overridable with CLI_CLIENT_ID). The example namespace
+      # openshell-team must be replaced like the other client ids above.
+      - clientId: openshell-cli-openshell-team
+        enabled: true
+        protocol: openid-connect
+        publicClient: true
+        standardFlowEnabled: true
+        directAccessGrantsEnabled: false
+        redirectUris:
+          - http://127.0.0.1/*
+          - http://localhost/*
+        attributes:
+          pkce.code.challenge.method: S256
+        protocolMappers:
+          - name: openshell-api-audience
+            protocol: openid-connect
+            protocolMapper: oidc-audience-mapper
+            consentRequired: false
+            config:
+              included.client.audience: openshell-api-openshell-team
+              id.token.claim: "false"
+              access.token.claim: "true"
+    # realm_access.roles (the installer's oidc.roles_claim) is emitted by the
+    # built-in "realm roles" mapper of the default `roles` client scope;
+    # Keycloak attaches the realm default client scopes to the clients it
+    # imports, so nothing extra is declared here. If the realm default client
+    # scopes were trimmed before the import, re-add `roles` on both login
+    # clients (configure-openshell-clients.sh does that check when it
+    # reconciles an imported realm).
+    #
+    # Token lifetimes, pinned to DESIGN-keycloak.md section 4 (seconds; the
+    # design says the customer may tighten them):
+    # SSO Session Idle (docs-rhbk-server-admin-guide-26-6.txt:5229)
+    ssoSessionIdleTimeout: 1800
+    # SSO Session Max (docs-rhbk-server-admin-guide-26-6.txt:5235)
+    ssoSessionMaxLifespan: 36000
+    # Access Token Lifespan (docs-rhbk-server-admin-guide-26-6.txt:5331)
+    accessTokenLifespan: 300

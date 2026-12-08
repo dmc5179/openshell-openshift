@@ -1,0 +1,24 @@
+---
+# Gateway values overlay: run OpenShell sandbox (workload) pods on Kata.
+#
+# The only key here is server.defaultRuntimeClassName - the one runtime-class
+# key the installer's gateway allowlist accepts (installer/install.py:73-96,
+# "defaultRuntimeClassName" at installer/install.py:80). Every other key would
+# be rejected by merge_values() with "Unsupported or installer-owned Helm
+# value" (installer/install.py:99-113, applied to each values_files entry at
+# installer/install.py:331-340).
+#
+# Class name: openshell-kata - our own RuntimeClass (repo/kata/openshell-kata.yaml),
+# not the operator-owned `kata` class (option 2b, recommended in
+# repo/kata/README.md). It carries openshell.ai/sandbox-attachable="true",
+# which the OpenShell driver's resource admission requires on every RuntimeClass
+# referenced by the rendered pod template (repo/kata/README.md, Q1).
+#
+# Enable by adding this file's relative path to gateway.values_files in the
+# private installer config copy (repo/config/README.md; the checked-in configs
+# ship values_files: []). Bare metal only; for cloud peer pods use
+# kata-remote.yaml instead. One runtime class per gateway (DESIGN.md decision 6);
+# to run both runtimes, use two gateways in separate namespaces
+# (repo/kata/README.md, "Running kata and kata-remote side by side").
+server:
+  defaultRuntimeClassName: openshell-kata

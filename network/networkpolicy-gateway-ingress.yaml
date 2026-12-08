@@ -1,0 +1,95 @@
+---
+# O12 deliverable 2: ingress NetworkPolicy for the OpenShell gateway pod (SR-07 fix).
+#
+# Gap being closed: chart 0.1.7 renders exactly one NetworkPolicy, openshell-sandbox-ssh,
+# which only scopes TCP 2222 to sandbox pods (repo/tests/results/ic-check.txt:17-45); the
+# gateway pod itself has NO ingress NP (repo/docs/security-review.md:148, SR-07), so its
+# gRPC service is reachable from every pod in the cluster and is guarded only by JWT auth.
+#
+# Real labels from the offline render (ic-check.txt):
+# - gateway pod template labels: app.kubernetes.io/name=openshell,
+#   app.kubernetes.io/instance=openshell (ic-check.txt:464-469; the Service selector matches,
+#   ic-check.txt:406-435)
+# - gateway container ports: 8080 grpc, 8081 health, 9090 metrics (ic-check.txt:574-582;
+#   bind addresses in gateway.toml, ic-check.txt:135,140,142)
+# - pods created by the OpenShell driver (sandbox supervisors and workloads) carry
+#   openshell.ai/managed-by=openshell (ic-check.txt:13-15); another internal test team
+#   verified live that an NP with exactly this from-selector + TCP 8080 is what keeps sandbox
+#   supervisor callbacks working when a default-deny ingress NP exists (NP-08,
+#   an internal test deployment's NetworkPolicy template,
+#   FINDINGS.md:261-262)
+# - dashboard pod labels: app.kubernetes.io/name=console,
+#   app.kubernetes.io/instance=openshell-dashboard (ic-check.txt:913-918); the dashboard dials
+#   the gateway over gRPC on 8080 (OPENSHELL_GATEWAY_URL, ic-check.txt:952-953)
+#
+# Scope rule (2026-12-08): namespace-local only - never attach anything to the shared
+# Gateways maas-default-gateway / mcp-gateway / data-science-gateway (FINDINGS.md:406).
+#
+# Note on port 8081 (health): kubelet probes come from the node's host network, which
+# NetworkPolicies do not gate, so no explicit rule is needed for liveness/readiness
+# (the same host-network carve-out that the EgressFirewall documents,
+# docs-egressfirewall-422.txt:28). If a namespace default-deny ingress NP is ever added it
+# stays true; do not open 8081 to pods.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openshell-gateway-ingress
+  namespace: openshell-test
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openshell
+      app.kubernetes.io/instance: openshell
+  policyTypes:
+    - Ingress
+  ingress:
+    # GI-01: OpenShift router -> gateway gRPC. The chart's Route is passthrough and targets
+    # the grpc port (ic-check.txt:691-698), so the connection arrives from a router pod in
+    # namespace openshift-ingress (the same from-selector the console chart uses for its own
+    # NP, ic-check.txt:851-854). Restricting by namespace only (not pod) matches how the
+    # ingress operator deploys routers.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+      ports:
+        - protocol: TCP
+          port: 8080
+    # GI-02 (NP-08): sandbox/supervisor pods in this namespace -> gateway gRPC 8080. Required
+    # as soon as any other ingress NP selects the gateway pod (NetworkPolicy is additive per
+    # direction: once the pod is selected for Ingress, only listed rules pass). The workload
+    # pods themselves cannot use this path for egress because the driver denies their egress
+    # entirely (isolation.rs:174-178); the flow that matters is the supervisor callback.
+    - from:
+        - podSelector:
+            matchLabels:
+              openshell.ai/managed-by: openshell
+      ports:
+        - protocol: TCP
+          port: 8080
+    # GI-03: dashboard -> gateway. The console chart's own NP only covers ingress TO the
+    # dashboard from openshift-ingress (ic-check.txt:833-857); it says nothing about the
+    # dashboard's outbound gRPC to the gateway, and this NP is the ingress side of that flow.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: console
+              app.kubernetes.io/instance: openshell-dashboard
+      ports:
+        - protocol: TCP
+          port: 8080
+    # GI-04: metrics scrape, only from Prometheus in openshift-monitoring. Port 9090 serves
+    # unauthenticated metrics (gateway.toml metrics_bind_address, ic-check.txt:142; flag raised
+    # in repo/docs/security-review.md:259), so keep the source as tight as the scraper allows.
+    # Drop this rule on clusters that do not scrape the namespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9090

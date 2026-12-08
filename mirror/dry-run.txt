@@ -1,0 +1,60 @@
+# oc-mirror v2 dry runs - 2026-12-07
+# oc-mirror version: 4.22.0-202610061703.p2.ged9ff0d.assembly.stream.el9-ed9ff0d
+
+======================================================================
+1) Prescribed dry run (mirrorToMirror):
+   oc-mirror --v2 --config repo/mirror/imageset-config.yaml --dry-run \
+     --workspace file:///.../repo/out/oc-mirror docker://mirror.invalid:5000
+   exit code: 1
+======================================================================
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : 👋 Hello, welcome to oc-mirror
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : ⚙️  setting up the environment for you...
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : ⚙️  environment version: 4.22.0-202610061703.p2.ged9ff0d.assembly.stream.el9-ed9ff0d
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : 🔀 workflow mode: mirrorToMirror 
+2026/12/07 20:01:32 [1;91m [ERROR] [0m : [Executor] checking registry "mirror.invalid:5000" access: failed to authenticate: pinging container registry mirror.invalid:5000: Get "https://mirror.invalid:5000/v2/": dial tcp: lookup mirror.invalid: no such host 
+(exit 1)
+
+INTERPRETATION:
+The failure is environmental, not a config error. With a docker://
+destination the workflow is mirrorToMirror, and its first step is
+authenticating against the destination registry - BEFORE the image set
+config is parsed. mirror.invalid:5000 is a deliberately unresolvable
+stand-in (RFC 6761 .invalid TLD) for the customer mirror, so the DNS
+lookup fails. Nothing about the image set was tested by this run.
+
+======================================================================
+2) Supplementary dry run (mirrorToDisk) - validates the config and the
+   resolution of every image:
+   oc-mirror --v2 --config repo/mirror/imageset-config.yaml --dry-run \
+     file:///.../repo/out/oc-mirror-disk
+======================================================================
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : 👋 Hello, welcome to oc-mirror
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : ⚙️  setting up the environment for you...
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : ⚙️  environment version: 4.22.0-202610061703.p2.ged9ff0d.assembly.stream.el9-ed9ff0d
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : 🔀 workflow mode: mirrorToDisk 
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : 🕵  going to discover the necessary images...
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : 🔍 collecting operator images...
+2026/12/07 20:01:32 [1;94m [INFO] [0m  : Collecting catalog registry.redhat.io/redhat/redhat-operator-index@sha256:59d3c5cccd651235b044c7ab3d92fcca8ba5290c094d8ebe7c4fdadf3b811d9f
+2026/12/07 20:01:34 [1;94m [INFO] [0m  : Collected catalog registry.redhat.io/redhat/redhat-operator-index@sha256:59d3c5cccd651235b044c7ab3d92fcca8ba5290c094d8ebe7c4fdadf3b811d9f
+2026/12/07 20:01:34 [1;94m [INFO] [0m  : 🔍 collecting additional images...
+2026/12/07 20:01:34 [1;93m [WARN] [0m  : ⚠️  29/29 images necessary for mirroring are not available in the cache.
+2026/12/07 20:01:34 [1;93m [WARN] [0m  : List of missing images in : repo/out/oc-mirror-disk/working-dir/dry-run/missing.txt.
+please re-run the mirror to disk process
+2026/12/07 20:01:34 [1;94m [INFO] [0m  : 📄 list of all images for mirroring in : repo/out/oc-mirror-disk/working-dir/dry-run/mapping.txt
+2026/12/07 20:01:34 [1;94m [INFO] [0m  : mirror time     : 1.222887023s
+2026/12/07 20:01:34 [1;94m [INFO] [0m  : 👋 Goodbye, thank you for using oc-mirror
+(exit 0)
+
+RESULT: workflow mirrorToDisk ran to completion. 29 images planned
+(mapping.txt): the mirrored redhat-operator-index:v4.22 catalog,
+2 operator bundles (sandboxed-containers-operator 1.13.0/1.13.1,
+agent-sandbox-operator 0.9.0), 13 OSC relatedImages (both bundles),
+3 agent-sandbox relatedImages, and all 5 additionalImages
+(gateway, supervisor, sandbox, dashboard, hi/postgresql), each by
+digest. The "29/29 images not available in the cache" warning is
+expected: a dry run does not download anything. The mapping also
+shows the mirror layout used by idms.yaml: the destination registry
+keeps the source namespace/repository and drops the source host
+(quay.io/opendatahub/X -> <mirror>/opendatahub/X,
+ registry.redhat.io/rhoai/Y -> <mirror>/rhoai/Y,
+ registry.access.redhat.com/hi/Z -> <mirror>/hi/Z).

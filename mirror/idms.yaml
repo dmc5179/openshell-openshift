@@ -1,0 +1,64 @@
+---
+# ImageDigestMirrorSet for the disconnected OpenShell 4.22 cluster.
+#
+# Replace MIRROR.EXAMPLE.COM:5000 with the customer's mirror registry host
+# (the same host oc-mirror pushed to). The mirror paths below are the layout
+# oc-mirror v2 actually produces (verified in the dry-run mapping.txt): the
+# destination registry keeps the source namespace/repository and drops the
+# source registry host, e.g. quay.io/opendatahub/odh-openshell-gateway lands
+# at mirror.example.com:5000/opendatahub/odh-openshell-gateway.
+#
+# Every entry sets mirrorSourcePolicy: NeverContactSource: after the first
+# successful mirror the cluster must never try the internet for these
+# repositories (DESIGN.md decision 8). All of these sources are only ever
+# referenced by digest in the installer config, so a single ImageDigestMirrorSet
+# is enough - see the itms note at the bottom.
+#
+# The cluster pull secret must contain credentials for the mirror registry,
+# and the Machine Config Pool roll-out must finish (oc get mcp -> UPDATED=True
+# for every pool) before install.py runs.
+apiVersion: config.openshift.io/v1
+kind: ImageDigestMirrorSet
+metadata:
+  name: openshell-airgap
+spec:
+  imageDigestMirrors:
+    # Interim OpenShell images (gateway, supervisor, sandbox, dashboard).
+    - source: quay.io/opendatahub
+      mirrors:
+        - mirror.example.com:5000/opendatahub
+      mirrorSourcePolicy: NeverContactSource
+    # RHOAI 3.6 OpenShell images (gateway/supervisor/sandbox/dashboard -rhel9),
+    # enabled at RHOAI 3.6 GA.
+    - source: registry.redhat.io/rhoai
+      mirrors:
+        - mirror.example.com:5000/rhoai
+      mirrorSourcePolicy: NeverContactSource
+    # oauth2-proxy sidecar (hi/oauth2-proxy) and the development
+    # PostgreSQL image (hi/postgresql).
+    - source: registry.access.redhat.com/hi
+      mirrors:
+        - mirror.example.com:5000/hi
+      mirrorSourcePolicy: NeverContactSource
+    # Red Hat build of Agent Sandbox operator images (bundle, operator, router).
+    - source: registry.redhat.io/agent-sandbox
+      mirrors:
+        - mirror.example.com:5000/agent-sandbox
+      mirrorSourcePolicy: NeverContactSource
+    # OpenShift sandboxed containers (Kata / kata-remote peer pods) operator
+    # images, including the podvm builder and podvm payload.
+    - source: registry.redhat.io/openshift-sandboxed-containers
+      mirrors:
+        - mirror.example.com:5000/openshift-sandboxed-containers
+      mirrorSourcePolicy: NeverContactSource
+# ImageTagMirrorSet: none needed. IDMS rules rewrite digest references only,
+# which is exactly what this install uses: every image the installer renders is
+# pinned by digest (DESIGN.md decision 3; install.py warns about any rendered
+# image without a digest), so every pull the cluster makes is covered above.
+# The two tag-pinned references that exist - the console chart's default
+# docker.io/oauth2-proxy/oauth2-proxy:v7.15.2 and the gateway chart's default
+# sandbox base image nvcr.io/nvidia/base/ubuntu:24.04 - are never pulled by the
+# cluster because the installer config overrides them with digest-pinned
+# images (dashboard.images.authProxy and the sandbox image). Keep it that way
+# when editing the installer config; if a tag reference ever has to reach the
+# cluster un-pinned, add an ImageTagMirrorSet for its repository here.
