@@ -3,7 +3,7 @@
 Numbered install procedure for a network-connected OpenShift 4.22 cluster. Every command
 comes from a file in this repo or a doc it cites; sources are given as `file:line`.
 Written offline — no cluster access at authoring time; live results so far are recorded in
-`../FINDINGS.md` section 12.
+`../FINDINGS.md` sections 12-21.
 
 Conventions:
 
@@ -143,7 +143,10 @@ issuer: `JwksCache::new` runs at startup and its failure is fatal ("OIDC initial
 failed"), and the installer itself requires the `oidc` config block — a placeholder issuer
 cannot be used, even for an mTLS-only test (FINDINGS.md:428-436;
 `src/odh-openshell/crates/openshell-server/src/lib.rs:931-933` as cited there;
-`repo/installer/install.py:286`).
+`repo/installer/install.py:286`). The realm must therefore exist and be reachable **from the
+gateway pod** before install, and the gateway must trust the issuer's CA via `oidc.ca_file`
+— Keycloak's edge-terminated Route is signed by the ingress CA, which step 2 exports
+(discovery over TLS with the ingress CA verified live, FINDINGS.md:436, 491-492).
 
 1. **Realm and clients.** Existing realm → run
    `keycloak/configure-openshell-clients.sh` (dry-run first); brand-new realm on an
@@ -187,6 +190,14 @@ cannot be used, even for an mTLS-only test (FINDINGS.md:428-436;
      'https://keycloak.apps.example.com/realms/openshell/.well-known/openid-configuration' \
      | jq -r .issuer
    ```
+
+4. **Test user and first login.** With the installer's config the gateway API is OIDC-only:
+   `mtls_auth.enabled` defaults to false and the installer render does not set it, so CLI
+   calls need an OIDC user token holding `openshell-admin` or `openshell-user` — the
+   chart's client certificate alone does not authorize them (FINDINGS.md:463-466). Direct
+   access grants are off on the CLI client, so plan for at least one user with one of
+   those roles and one interactive browser login: the installer's next steps run
+   `openshell gateway add --oidc-issuer ...`, which opens a browser (FINDINGS.md:466-469).
 
 **Check:** the `curl` above prints exactly `https://keycloak.apps.example.com/realms/openshell`
 — `oidc.issuer` must match this string exactly (keycloak/README.md:176-177). Map every
@@ -246,6 +257,15 @@ installer/PROVENANCE.md:3-5 and FINDINGS.md:354-363).
 **Check:** `oc -n openshell-team get configmap openshell-ingress-ca` exists
 (checked post-install by `validate.py status --expect-additional-ca`,
 validate/README.md:42-44).
+
+**Inside the sandbox (live-verified):** the supervisor terminates TLS and re-originates it
+upstream, so in-sandbox clients see the issuer `CN=OpenShell Sandbox CA` — not the ingress
+CA (FINDINGS.md:559-561). Every in-sandbox TLS client is pointed at the provisioned bundle
+`/run/openshell-supervisor-ca/material/ca-bundle.crt` via `SSL_CERT_FILE` (and
+`CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`; FINDINGS.md:520-522). A client
+that brings its own CA bundle — Python certifi, Java truststores — fails with
+"self-signed certificate in certificate chain"; point it at the `SSL_CERT_FILE` bundle
+instead (FINDINGS.md:573-575).
 
 ---
 
@@ -308,6 +328,15 @@ config/README.md:18-31). Preflight reports "Cluster preflight passed; no install
 resources were changed" (same wording observed live, FINDINGS.md:293). After install, the
 command prints the gateway and dashboard URLs (installer/UPSTREAM-README.md:222-225).
 
+**Namespace ownership.** Let the installer create the namespace — it labels it
+`openshell.ai/installer: odh-dashboard` (installer/install.py:28-29, installer/install.py:1196).
+If the namespace exists without that label, a rerun over existing installer state or
+gateway key material requires `--adopt-existing`, because the installer cannot tell its
+earlier objects from objects someone else created (installer/install.py:1288-1298). The
+live run created the namespace by hand first, so reruns may need the flag
+(FINDINGS.md:502-503): either let the installer create the namespace, or add the
+ownership label before installing.
+
 ---
 
 ## 7. MaaS provider
@@ -340,6 +369,14 @@ command prints the gateway and dashboard URLs (installer/UPSTREAM-README.md:222-
      --env "OPENAI_BASE_URL=https://maas.apps.example.com/v1" -- sleep infinity
    ```
 
+5. **Policy mechanics (live findings).** Attach the policy at `sandbox create --policy`:
+   `policy set` cannot replace the default filesystem policy on a live sandbox
+   (FINDINGS.md:529-530). The policy file must be exactly one YAML document — no leading
+   `---` — and include `version: 1` (FINDINGS.md:531). Binary paths are canonical:
+   `/usr/bin/bash`, not `/bin/bash` (FINDINGS.md:532). A denial logs
+   `NET:REFUSE`/`DENIED`, not `NET:FAIL` (FINDINGS.md:533), and L7 `rest` endpoints
+   accept only TLS (FINDINGS.md:534).
+
 **Check:** `validate.py maas` sends a minimal chat completion from inside a sandbox and
 verifies the real key never enters it (placeholder-rewrite; key prefix scan), see
 validate/README.md:149-175 and the command at validate/README.md:168-172.
@@ -367,6 +404,22 @@ Sources: `status` (validate/README.md:31-72), `lifecycle` (validate/README.md:74
 0 pass, 1 any FAIL, 2 write subcommand without `--yes` (validate/README.md:12-14,
 validate/README.md:25-27).
 
+**Sandbox image needs a TLS client.** The default ODH sandbox image has no curl, openssl
+or python (FINDINGS.md:523), so `ca-trust`, `egress` and `maas` probes exit 127 and the
+validator reports SKIP with a `--from` hint (validate/README.md:278-294). For HTTPS
+checks create the probe sandbox from an image with curl — UBI 9 worked live, pulled by
+the cluster itself (FINDINGS.md:556-557, 572):
+
+```shell
+openshell sandbox create --name <probe> \
+  --from registry.access.redhat.com/ubi9/ubi@sha256:0101e9eef89921460f0a0d35d32eac85f4197b184b7bf110ef49692d48ca5b90 \
+  --policy <policy.yaml> --detach -- sleep 600
+```
+
+(The verified UBI 9.9 digest has no `/usr/bin/curl.minimal`; listing it in the policy is
+harmless, FINDINGS.md:576. Remember to allow the image's curl path in the policy,
+validate/README.md:305-306.)
+
 Then the installer's own read-only gateway authorization check
 (`--namespace`, `--dashboard-url`, `--allowed-workspace`, `--denied-workspace`,
 `--admin-role`, `--admin-token-file`, `--user-token-file` are required args,
@@ -375,6 +428,10 @@ validate/README.md:4-8).
 
 **Check:** every command exits 0. A `NET:FAIL` hit in `status` is a FAIL and means a CA or
 SSRF problem — go to step 9.4 (validate/README.md:45-55).
+
+**CLI sessions expire.** In the live run a CLI token stopped working after a few hours
+(`invalid_grant: Token is not active`); re-run `openshell gateway login` before
+continuing a long test run (FINDINGS.md:550-551).
 
 ---
 
@@ -417,6 +474,35 @@ supervisor/sandbox images — and, per 9.1, their CA — until they are recreate
 | Bare `NET:FAIL [LOW]` in supervisor logs | A CA failure or a private-IP destination without `allowed_ips`; check the `openshell-ingress-ca` ConfigMap (step 5) and the policy endpoint's `allowed_ips` (step 7.3) | FINDINGS.md:322-324, config/README.md:154-158, validate/README.md:53-55 |
 | Gateway dies with "OIDC initialization failed" | The issuer was unreachable at gateway start; the OIDC realm must exist and be reachable **before** install, including CA trust via `oidc.ca_file` | FINDINGS.md:428-436, installer/UPSTREAM-README.md:697-698 |
 | Sandbox egress returns EIO / broker panic | Egress broker panic on RHCOS 5.14 kernels affected chart/images 0.1.10 only; fixed upstream in 0.1.11. Our pins (0.1.7 interim, 0.1.3 target) are unaffected — never pin 0.1.10/0.1.10-rhaiv.* | FINDINGS.md:248-252, network/README.md:242-243 |
-| Sandbox CRs exist but pods are gone | Happens after a cluster park/resume: Sandbox CRs survive but their pods do not come back; recreate the sandboxes | FINDINGS.md:407-408, validate/README.md:61-64 |
+| Sandbox CRs exist but pods are gone | Happens after a cluster restart or park/resume: Sandbox CRs and workspace PVCs survive but the workload and supervisor pods do not come back; recreate the sandboxes — see 9.5 | FINDINGS.md:409, 596-602, validate/README.md:61-64 |
+| In-sandbox TLS client fails with "self-signed certificate in certificate chain" | The tool is using its own CA bundle (Python certifi, Java truststore) while the supervisor re-terminates TLS; point it at `SSL_CERT_FILE` (`/run/openshell-supervisor-ca/material/ca-bundle.crt`) instead | FINDINGS.md:561, 573-575 |
+| `ca-trust`/`egress`/`maas` report SKIP (rc 127) | The sandbox image has no curl; recreate the probe sandbox from an image with curl via `sandbox create --from` (e.g. UBI 9 by digest, step 8) | FINDINGS.md:523, 538, 542, 572; validate/README.md:278-294 |
+| Gateway logs 429 "storage is (re)initializing" / watch "resourceVersion too old" during API-server rollouts | Transient driver warnings on clusters where DWO 1.1.1 / Dev Spaces front every exec (including sandbox exec) with a validate-exec webhook (`failurePolicy: Fail`, no selector); they clear by themselves — no action, and no OIDC/JWKS errors | FINDINGS.md:547-550 |
 | First sandbox create fails with `Error 127` | Supervisor/sandbox images still pulling on the node; retry | installer/UPSTREAM-README.md:700 |
 | `ImagePullBackOff` | Mirror/IDMS/digest/pull-secret checks (air-gap: docs/runbook-airgapped.md) | installer/UPSTREAM-README.md:699 |
+
+### 9.5 After a cluster restart or park/resume
+
+Sandboxes do not come back by themselves. Observed live after an overnight power-down:
+the gateway (`openshell-0`) and dashboard pods returned on their own, but the sandbox's
+workload and `os-supervisor-<uid>` pods were not recreated — the `Sandbox` CR and the
+workspace PVC survive (FINDINGS.md:596-598, 601-602). Whether OpenShell or Agent Sandbox
+can reconcile this automatically is open (FINDINGS.md:602-603).
+
+1. Compare Sandbox CRs against their pods (workload/supervisor pods are named
+   `<workspace>--<name>` and `os-supervisor-<uid>`, FINDINGS.md:514-515):
+
+   ```shell
+   oc -n openshell-team get sandboxes.agents.x-k8s.io
+   oc -n openshell-team get pods
+   ```
+
+2. For each sandbox whose pods are missing, recreate it through the CLI with the same
+   policy (FINDINGS.md:599-600):
+
+   ```shell
+   openshell sandbox delete <name>
+   openshell sandbox create --name <name> --policy <policy.yaml> --detach -- sleep infinity
+   ```
+
+   Workspace PVCs survive the restart (FINDINGS.md:601-602).

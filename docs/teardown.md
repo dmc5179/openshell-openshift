@@ -22,7 +22,9 @@ ClusterRole/Binding by name — deleting the namespace does **not** remove them
 ## 1. Delete sandboxes and the CLI registration
 
 While the gateway still runs, delete the sandboxes per workspace and remove the CLI
-registration (installer/UPSTREAM-README.md:551-558):
+registration (installer/UPSTREAM-README.md:551-558). After a cluster restart or
+park/resume, Sandbox CRs can remain without pods (FINDINGS.md:596-598); any leftover CRs
+are removed in step 8:
 
 ```shell
 openshell workspace list
@@ -134,7 +136,20 @@ oc -n "$NS" get pvc   # check for leftover sandbox workspace claims
 ```
 
 (PVC label requirement: kata/README.md:90-93 via validate/README.md:90-94; the check
-command matches installer/UPSTREAM-README.md:597.) The repo's EgressFirewall and gateway
+command matches installer/UPSTREAM-README.md:597.)
+
+Sandbox CRs are driver-created and not Helm-owned either — delete them explicitly. After
+a cluster restart or park/resume their pods may already be gone while the CRs and
+workspace PVCs remain (FINDINGS.md:596-598, 601-602). With the gateway still reachable,
+the per-sandbox `openshell sandbox delete` of step 1 removes the CR; otherwise (or for
+leftovers) delete the CRs directly:
+
+```shell
+oc -n "$NS" get sandboxes.agents.x-k8s.io
+oc -n "$NS" delete sandboxes.agents.x-k8s.io --all --ignore-not-found
+```
+
+The repo's EgressFirewall and gateway
 ingress NetworkPolicy go with the namespace; in a shared namespace delete them explicitly
 (network/README.md:11-13, network/README.md:195):
 
