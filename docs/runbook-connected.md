@@ -506,3 +506,38 @@ can reconcile this automatically is open (FINDINGS.md:602-603).
    ```
 
    Workspace PVCs survive the restart (FINDINGS.md:601-602).
+
+### 9.6 See sandboxes in the OpenShift AI dashboard (Developer Preview)
+
+OpenShift AI 3.5 can list OpenShell-managed Sandbox CRs per project under
+**AI hub → Agents** (Developer Preview, "View running agent deployments in the
+dashboard"), but the view is hidden by default (FINDINGS.md:686-689). To enable it for
+everyone, a cluster administrator sets `agentOps: true` under `spec.dashboardConfig` of
+the `OdhDashboardConfig` named `odh-dashboard-config` in `redhat-ods-applications`
+(FINDINGS.md:698-699). This affects every dashboard user — back up the CR first, and set
+the flag back to `false` to undo (FINDINGS.md:701-703):
+
+```yaml
+kind: OdhDashboardConfig
+metadata:
+  name: odh-dashboard-config
+  namespace: redhat-ods-applications
+spec:
+  dashboardConfig:
+    agentOps: true   # merge patch keeps every other dashboardConfig key
+```
+
+```shell
+oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications -o yaml > odh-dashboard-config-backup.yaml
+oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications --type merge -p '{"spec":{"dashboardConfig":{"agentOps":true}}}'
+```
+
+To try it in one browser only, with no cluster change, open the dashboard URL with
+`?devFeatureFlags=agentOps=true,agentOpsDeploy=true` appended (`agentOpsDeploy` has no CRD
+field; it is browser-only) (FINDINGS.md:694-695, 703-704). What you see: **AI hub →
+Agents** — select the project that holds the sandboxes (e.g. `openshell-team`), and each
+sandbox is listed as `<workspace>--<name>` with resource type agent, its workload status,
+and Sandbox "Sandboxed"; the framework is blank for OpenShell sandboxes. There is no
+Agents tab on the project page (FINDINGS.md:696-697). Caveats: Developer Preview; the 3.5
+release notes do not name the flag; and a planned change may replace this view in a later
+release (FINDINGS.md:707-710).
