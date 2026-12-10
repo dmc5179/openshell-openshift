@@ -102,6 +102,8 @@ binary-level evidence and the checks to run on a FIPS cluster (docs/fips.md:160-
   installer-host bundle; not yet exercised live.
 - **Teardown:** `docs/teardown.md` — full removal including the objects `helm uninstall`
   leaves behind.
+- **Live test results:** `docs/live-test-results.md` — what was verified on a shared
+  OpenShift 4.22 test cluster and what was not.
 - Companion references: `docs/fips.md`, `docs/security-review.md` (SR-01..SR-19, teardown
   list at docs/security-review.md:172-198).
 
