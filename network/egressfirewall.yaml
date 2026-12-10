@@ -94,6 +94,27 @@ spec:
     # Note the documented side effects: it also blocks the API server unless EF-01 is present
     # (docs-egressfirewall-422.txt:29-33), and in OVN shared-gateway mode a dropped destination
     # IP of an ingress reply also drops the reply (docs-egressfirewall-422.txt:65).
+    # EF-CONSOLE (batch 2A addition, applied live 2026-12-10): optional Allow for the
+    # console/dashboard route host on 443, inserted before the deny. Placeholder host below;
+    # substitute the real console route host (`oc get route -n openshift-console`).
+    #
+    # Why an EF allow for a router host is weaker than it looks (batch 2 note, FINDINGS.md:608-610):
+    # - dnsName rules match the RESOLVED IPs of the host (polled, 30-minute TTL floor,
+    #   docs-egressfirewall-422.txt:85-89) - the EF never sees SNI/Host headers.
+    # - every `*.apps` route on the default router shares the same load balancer IPs, so an EF
+    #   allow for ONE router host allows ALL of them: EF isolation here is per IP, not per
+    #   hostname (the Keycloak route of EF-04 resolves to the same IPs).
+    # - host-level isolation for the sandbox therefore comes from the OpenShell policy (layer 1,
+    #   openshell-policy-example.yaml / the per-sandbox policy file), not from this firewall.
+    # - a MaaS host behind its own gateway/LB (maas-default-gateway) has distinct IPs, so the
+    #   EF-03 rule IS host-scoped in practice.
+    # Uncomment only if sandboxes must reach a router-hosted route such as the console:
+    # - type: Allow
+    #   to:
+    #     dnsName: console-openshift-console.apps.example.com
+    #   ports:
+    #     - protocol: TCP
+    #       port: 443
     - type: Deny
       to:
         cidrSelector: 0.0.0.0/0

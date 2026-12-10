@@ -8,7 +8,7 @@ Gateways `maas-default-gateway`, `mcp-gateway` or `data-science-gateway`** (FIND
 
 | File | Layer | Purpose |
 |---|---|---|
-| `egressfirewall.yaml` | EgressFirewall (OVN) | namespace-wide egress backstop: kube API 6443, MaaS 443, Keycloak 443, deny the rest |
+| `egressfirewall.yaml` | EgressFirewall (OVN) | namespace-wide egress backstop: kube API 6443, MaaS 443, Keycloak 443, console route 443 (optional), deny the rest |
 | `networkpolicy-gateway-ingress.yaml` | NetworkPolicy | ingress to the gateway pod: router, sandbox/supervisor, dashboard, monitoring |
 | `openshell-policy-example.yaml` | OpenShell policy | per-sandbox L7 allowlist: MaaS host on 443 only |
 | *(no dashboard NP)* | — | the console chart already ships one; see "Why no dashboard NetworkPolicy" below |
@@ -98,7 +98,14 @@ Rule order (first match wins, `docs-egressfirewall-422.txt:82`):
    refreshes the OIDC JWKS from the issuer (`repo/tests/results/ic-check.txt:158-160`,
    `jwks_ttl_secs = 3600`). NetworkPolicy cannot grant the gateway that egress (see layering),
    so the EF is the layer that must allow it.
-5. **Deny `0.0.0.0/0`**, last. Documented side effects to remember: it blocks the API server
+5. **Allow TCP 443 → the console/dashboard route host (`dnsName:
+   console-openshift-console.apps.example.com`)** — batch 2A addition, applied live 2026-12-10 at the
+   cluster coordinator's request so the intent is written down (EF-CONSOLE, inserted after the EF-99
+   comment, before the deny). Proven live: the sandbox curl to the console route returned `200` under
+   the EF (SUMMARY-A.md:25, `A3-probes-sandbox.txt:2-4`). Caveat: an EF allow for one router host
+   allows every `*.apps` route — isolation is per IP, not per hostname; see the comment block in
+   `egressfirewall.yaml` (FINDINGS.md:608-610).
+6. **Deny `0.0.0.0/0`**, last. Documented side effects to remember: it blocks the API server
    unless rule 1 is present (`docs-egressfirewall-422.txt:29-33`), and in OVN shared-gateway
    mode a dropped reply destination drops ingress replies (`docs-egressfirewall-422.txt:65`).
    `dnsName` entries are polled with a 30-minute TTL floor and are only recommended for names
@@ -223,6 +230,61 @@ Read-only first, per demo-cluster rules (FINDINGS.md:232-238). Expected results,
 Expected failures are as much a pass as the allows; record raw outputs under
 `repo/tests/results/live-blockB/`.
 
+## Results (2026-12-10, OpenShift 4.22, chart 0.1.7)
+
+Run as batch 2A — status PASS, 15:43–16:05 UTC, EF `default` + gateway-ingress NP applied 15:51:58Z
+and left in place, gateway/dashboard pods never restarted
+(`repo/tests/results/live-blockB2/SUMMARY-A.md`) — plus the helm upgrade from batch 2C
+(`repo/tests/results/live-blockB2/SUMMARY-C.md`). Raw outputs are the `A*.txt` / `C-*.txt` files
+next to those summaries.
+
+| # | Step | Result | Evidence (live-blockB2/) |
+|---|---|---|---|
+| 1 | sandbox → MaaS HTTPS | PASS (indirect) — the plan's bearer-key curl was not run; MaaS egress proven at TCP from the supervisor (EF-03) and the policy allowlist enforced live (steps 2/5) | `A3-probes-supervisor.txt:2-3` (SUMMARY-A.md:27) |
+| 2 | sandbox → example.com | PASS — policy deny, as expected | `NET:REFUSE … [reason:policy_dns_ineligible]` + `NET:OPEN … DENIED /usr/bin/curl(0)` (SUMMARY-A.md:26, `A3-probes-sandbox.txt:7-16`) |
+| 3 | supervisor → MaaS TCP 443 | PASS | rc=0 (SUMMARY-A.md:27, `A3-probes-supervisor.txt:2-3`) |
+| 4 | supervisor → example.com / 1.1.1.1 | PASS — EF-99 deny, as expected | both exit 124 (SUMMARY-A.md:28, `A3-probes-supervisor.txt:6-11`) |
+| 5 | policy accepted verbatim at 0.1.7 | PASS | supervisor `Acknowledged initial policy revision as loaded` (SUMMARY-A.md:21, `A1-sandbox-lt13.txt:56-62`) |
+| 6 | gateway → Keycloak 443 | PASS — succeeds, and zero OIDC/JWKS/error log lines after the apply while gRPC stayed live | SUMMARY-A.md:30-31, `A3-probe6-gateway.txt` |
+| 7 | sandbox create / exec / SSH | PASS (create + exec); SKIP for `sandbox connect` — interactive-only in 0.1.7-rhaiv.0 | SUMMARY-A.md:32-33, `A3-probes-sandbox.txt:19-26` |
+| 8 | supervisor `getent hosts` MaaS | PASS — resolves to its public ELB IPs; no DNS rule needed | SUMMARY-A.md:34, `A3-probes-supervisor.txt:15-18` |
+| 9 | other-namespace pod → gateway 8080 | PASS — timeout (gateway ingress NP); control flow to `kubernetes.default.svc:443` connects; probe namespace deleted | SUMMARY-A.md:35-37, `A3-probe9-np.txt` |
+| 10 | gateway Route from this host | PASS — TLSv1.3 handshake completes, HTTP/2 404 from the gateway itself (it serves its own cert; the CLI trusts it via its stored ca.crt); both Routes present. Browser/dashboard BFF check deferred to the cluster owner | SUMMARY-A.md:38-39,68-73, `A3-probes-routes-monitoring.txt` |
+| 11 | helm upgrade with EF applied | PASS — certgen hook Job `Completed` under the deny-all EF (EF-05 proven), both releases → rev 2 deployed, pod UIDs unchanged | SUMMARY-C.md:29-31, `C-3-hook-rollout.txt:53-58`; FINDINGS.md:672 |
+| 12 | Prometheus target | SKIP — nothing scrapes the namespace (`oc get servicemonitor,podmonitor -n openshell-test` → no resources found); GI-04 remains untested | SUMMARY-A.md:41, `A3-probes-routes-monitoring.txt:27` |
+
+Exec-path caveat (SUMMARY-C.md:37,99-105): raw `oc exec` into the sandbox workload container has
+**no DNS/egress** — DNS via the pod's stub resolver (127.0.0.53) fails from that exec context
+(curl exit 6, even for in-cluster names, `C-4-lt13-curl.txt`, `C-4-lt13-curl-retries.txt:4-11,18-26`).
+Egress works only through `openshell sandbox exec` (the supervisor path): the same curl returns `200`
+through it (`C-4-lt13-curl-retries.txt:13-16`). All egress probes above used that canonical path —
+write and test egress policy against `openshell sandbox exec`, not `oc exec`.
+
+### Batch-2 confirmation of the section-15 open checks
+
+`FINDINGS.md:444-447` listed three checks "to verify live in batch 2"; all three are confirmed:
+
+1. **Driver pods do not carry the gateway NP's selector labels** (`app.kubernetes.io/name=openshell`
+   + `instance=openshell`), so they cannot fall under `openshell-gateway-ingress`. The driver labels
+   its pods only `openshell.ai/boundary-role` / `openshell.ai/boundary-pair` (upstream v0.1.7
+   `crates/openshell-driver-kubernetes/src/isolation.rs:211-220`, `role_labels()` /
+   `pair_role_labels()`); the driver's `app.kubernetes.io/name` uses are selectors to *find* the
+   gateway, not labels it sets (config.rs:2340, driver.rs:13895). Live: the driver NP `os-control-…`
+   selects `openshell.ai/boundary-pair=…` (A6-end-state.txt:37). No `--show-labels` capture of the
+   driver pods was taken, so this rests on the driver source plus function: every supervisor→gateway
+   relay, exec and Route flow worked with the NP applied (`A3-probe6-gateway.txt:11`,
+   `A3-probes-sandbox.txt:19-21`, `C-4-lt13-curl-retries.txt:13-16`).
+2. **The router reaches the gateway through the `kubernetes.io/metadata.name=openshift-ingress`
+   selector** (the cloud router is not host-network). With the NP applied, the gateway Route served a
+   completed TLSv1.3 handshake and an HTTP/2 404 from the gateway itself
+   (`A3-probes-routes-monitoring.txt:8-15,29-32`), and post-upgrade the sandbox console curl through
+   the same router path returned `200` (`C-4-lt13-curl-retries.txt:13-16`).
+3. **EF applied with EF-05 in place**: the EF landed 2026-12-10, after the 2026-12-08 chart install,
+   and the batch-2C `helm upgrade` then ran the pre-install/pre-upgrade certgen hook Job to
+   `Completed` under the deny-all EF (`C-3-hook-rollout.txt:53-54`; SUMMARY-C.md:29) — the
+   nodeSelector 6443 allow reaches the API server under the EF, so an EF is safe to add after install
+   as long as rule 1 (EF-01/EF-05) is present.
+
 ## Dedicated-cluster option (note only)
 
 On a cluster we fully control, a cluster-scoped `AdminNetworkPolicy`/`BANP` could add an egress
@@ -244,14 +306,24 @@ applicable to the shared lab cluster; nothing here depends on it.
 
 ## Open questions
 
-1. Does 0.1.7 accept the example policy verbatim (schema level of the upstream docs HEAD), or
-   are field names older? L-T13 step 5 answers it; adjust the file, not the EF.
+1. **Answered 2026-12-10 (L-T13 step 5):** 0.1.7 accepts the policy verbatim — no schema drift —
+   once the file is **one YAML document (no leading `---`) with `version: 1` and canonical
+   `/usr/bin/...` binary paths** (FINDINGS.md:531; live acceptance: supervisor `Acknowledged initial
+   policy revision as loaded`, A1-sandbox-lt13.txt:56-62, SUMMARY-A.md:21; the applied lt13 policy,
+   run-blockB/policy-lt13.yaml:7-11). No EF change was needed. Note: the shipped
+   `openshell-policy-example.yaml` predates this finding (leading `---` comment block, no
+   `version: 1`) — reformat it to that shape before first use.
 2. Is the `openshift-monitoring` Prometheus pod label exactly `app.kubernetes.io/name:
    prometheus` on 4.22 (standard, but unverified offline)? Check once live before relying on
-   GI-04.
-3. Does the EF really never touch pod-to-pod overlay traffic on this OVN version (assumed from
-   an internal live run + docs wording)? L-T13 step 7 is the check; if sandbox flows break, the
-   fix is an explicit EF allow for the namespace pod CIDR, not removing the deny.
+   GI-04. **Still open — not tested in batch 2:** nothing scrapes `openshell-test`
+   (`oc get servicemonitor,podmonitor -n openshell-test` → no resources found,
+   A3-probes-routes-monitoring.txt:27), so the label was never checked live.
+3. **Answered 2026-12-10 (L-T13 step 7):** the EF does **not** touch pod-to-pod overlay traffic on
+   this OVN version. With the EF + gateway-ingress NP applied: sandbox create + exec worked
+   (A3-probes-sandbox.txt:19-21), the supervisor→gateway gRPC relay served `ExecSandbox (relay)`
+   (A3-probe6-gateway.txt:11), and the gateway/dashboard restart counters were unchanged after the
+   apply (A2-egressfirewall-np.txt:44-47 vs A6-end-state.txt:5-8). No EF allow for the namespace pod
+   CIDR was needed; the deny stays.
 4. Should the gateway's JWKS fetch be pinned harder (egress to Keycloak only via the EF rule's
    dnsName is already host-scoped; an L7 pin would live in the gateway, which has no policy
    engine) — accepted residual risk, same as SR-07's JWT-only guard.

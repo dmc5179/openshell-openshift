@@ -5,7 +5,12 @@ local mirror, saved under `docs-fips/` in the workspace root) plus file-level
 inspection of the shipped images (`skopeo inspect` for metadata;
 `podman create` + `podman cp` to copy `/etc/os-release` and the binaries out;
 `readelf -d` and `strings` run on the *copied files* on the host — the binaries
-were never executed, and there was no cluster access).
+were never executed, and there was no cluster access). Additions dated
+2026-12-10 come from read-only probes (oc exec cat/version/list/show and
+outbound `openssl s_client`) against a shared OpenShift 4.22 test cluster
+installed with `fips: true`, recorded under `tests/results/live-blockB2/`
+(§3, §4); no cluster object was read beyond the pods probed, and no writes
+were made.
 
 This document states facts with citations. It does **not** claim FIPS
 compliance for OpenShell, OpenShift, or any component; where Red Hat's own
@@ -13,22 +18,30 @@ statements end, it says "unknown".
 
 ## 1. Summary table
 
-| Component | What Red Hat states | Evidence | Our statement (draft) |
-|---|---|---|---|
-| OpenShift 4.22 nodes (RHCOS/RHEL) | OpenShift Container Platform is designed for FIPS; core components use RHEL cryptographic libraries "submitted to NIST for FIPS 140-2/140-3 Validation" (x86_64, ppc64le, s390x). FIPS must be on from install: `fips: true` in install-config.yaml; "you cannot enable FIPS after you deploy a cluster". Caveat: "TLS FIPS support is not complete but is planned for future OpenShift Container Platform releases." | `docs-fips-ocp-4-22-installation-overview.txt:757-764`, `docs-fips-ocp-4-22-installation-overview.txt:798-812`, `docs-fips-ocp-4-22-installation-overview.txt:827` | FIPS validated per Red Hat for the operating-system/platform crypto on the nodes, on a cluster installed with `fips: true`. The TLS caveat is Red Hat's own; scope unknown to us. |
-| OpenShift Sandboxed Containers (OSC) 1.13 Kata guest | "OpenShift sandboxed containers can be used on FIPS-enabled clusters"; "components, virtual machines (VMs), and VM images are adapted to comply with FIPS". Note: applies **only** to the `kata` runtime class; the peer-pod class `kata-remote` is "not yet fully supported and has not been tested for FIPS compliance". | `docs-fips-osc-1-13-release-notes.txt:31-36` | Kata: FIPS supported per Red Hat. Kata-remote (peer pods, e.g. cloud installs): not claimed by Red Hat. |
-| Agent Sandbox controller (`agent-sandbox-rhel9-operator` 0.9.0) | No FIPS statement found in the sources we checked (OSC docs cover Kata, not the Agent Sandbox operator). | — | Unknown. |
-| OpenShell gateway (interim ODH image `opendatahub/odh-openshell-gateway` v0.1.7-rhaiv.0) | Red Hat builds it (Konflux, UBI9 toolchain, `ubi-minimal-pqc` base) but publishes no FIPS statement for it. Upstream OpenShell explicitly disclaims deployment FIPS compliance (see §2). Binary inspection: statically linked **aws-lc-rs 0.44.0 + rustls**, no OpenSSL linkage, no FIPS-validated module involved (§2). | `Dockerfile.konflux.gateway:23`, `Dockerfile.konflux.gateway:105-107`, `CRYPTO.md:3-8` | Runs on a FIPS cluster; its own crypto (TLS, hashing, AEAD, signing) is **not** FIPS validated. |
-| OpenShell supervisor (interim ODH image) | Same build chain and same disclaimers as the gateway; binary inspection shows the same static aws-lc-rs stack (§2). | `Dockerfile.konflux.supervisor:31`, `Dockerfile.konflux.supervisor:109`, `Cargo.toml:17` | Runs on a FIPS cluster; its own crypto is **not** FIPS validated. |
-| OpenShell sandbox runtime (binary copied into agent workloads) | Same workspace crypto selection; built fully static (`-C target-feature=+crt-static`), so it carries its crypto inside the binary — no chance of picking up a FIPS-validated system library from the workload image at runtime. | `Dockerfile.konflux.sandbox:11`, `Dockerfile.konflux.sandbox:106`, `Cargo.toml:17` | Runs on a FIPS cluster; its own crypto is **not** FIPS validated. |
-| oauth2-proxy (`hi/oauth2-proxy`, Red Hat Hardened Images) | The Red Hat Hardened Images catalog lets you "filter the tags to display only Federal Information Processing Standard (FIPS) variants" — FIPS variants exist as a catalog concept. | `docs-fips-red-hat-hardened-images-overview.txt:79` | FIPS variants are offered in the Hardened Images catalog; whether the digest we pin (`repo/mirror/images.md:22`) is a FIPS variant is **unverified** — check the catalog (images.redhat.com) before claiming it. |
-| PostgreSQL (`hi/postgresql`, Red Hat Hardened Images) | Same Hardened Images catalog statement as oauth2-proxy. | `docs-fips-red-hat-hardened-images-overview.txt:79` | Same as oauth2-proxy: FIPS variants exist; our pinned digest's variant unverified. |
-| Keycloak (Red Hat build of Keycloak 26.x) | "Red Hat build of Keycloak uses Bouncy Castle (BC) FIPS libraries to provide FIPS 140-2. BC is indeed a certified FIPS 140-3 implementation, but also needs a certified stack (Operative system and Java VM)." (Conformance table, "Security Requirements for Cryptographic Modules (FIPS 140-2)": Supported / Certified.) | `docs-fips-rhbk-26-6-securing.txt:3480-3483` | FIPS supported per Red Hat **when the RHBK server is run in its FIPS configuration** (BC-FIPS provider on a certified OS/JVM stack). Running it as an ordinary non-FIPS container on our cluster is not itself a FIPS deployment of Keycloak. |
+| Component | What Red Hat states | Evidence | Our statement (draft) | Observed live (2026-12-10) |
+|---|---|---|---|---|
+| OpenShift 4.22 nodes (RHCOS/RHEL) | OpenShift Container Platform is designed for FIPS; core components use RHEL cryptographic libraries "submitted to NIST for FIPS 140-2/140-3 Validation" (x86_64, ppc64le, s390x). FIPS must be on from install: `fips: true` in install-config.yaml; "you cannot enable FIPS after you deploy a cluster". Caveat: "TLS FIPS support is not complete but is planned for future OpenShift Container Platform releases." | `docs-fips-ocp-4-22-installation-overview.txt:757-764`, `docs-fips-ocp-4-22-installation-overview.txt:798-812`, `docs-fips-ocp-4-22-installation-overview.txt:827` | FIPS validated per Red Hat for the operating-system/platform crypto on the nodes, on a cluster installed with `fips: true`. The TLS caveat is Red Hat's own; scope unknown to us. | Node kernel FIPS on: `/proc/sys/crypto/fips_enabled` = 1 on the worker hosting the test pods — one kernel fact viewed from four containers (`B-kernel-fips.txt:17-31`). |
+| OpenShift router (Ingress, default certificate, edge-terminated Routes) | Same platform statement as the nodes: platform components "call RHEL and RHCOS cryptographic libraries" in FIPS mode; OCP 4.22 adds that "TLS FIPS support is not complete but is planned". | `docs-fips-ocp-4-22-installation-overview.txt:801`, `docs-fips-ocp-4-22-installation-overview.txt:810` | Covered by the platform statement above; Red Hat's own TLS caveat applies. | Router TLS limited to AES-GCM + P-256: `TLS_AES_128_GCM_SHA256` (TLS 1.3) and `ECDHE-RSA-AES128-GCM-SHA256` (TLS 1.2) with group `prime256v1`; ChaCha20, `X25519MLKEM768` and non-ECDHE CBC all refused with alert 40 (`B-tls-probes.txt:132-133, 150-151, 165, 176, 186, 197`) — consistent with FIPS-mode RHEL OpenSSL (Claude's reading, `FINDINGS.md` §22; no verdict drawn from TLS alone). |
+| OpenShift Sandboxed Containers (OSC) 1.13 Kata guest | "OpenShift sandboxed containers can be used on FIPS-enabled clusters"; "components, virtual machines (VMs), and VM images are adapted to comply with FIPS". Note: applies **only** to the `kata` runtime class; the peer-pod class `kata-remote` is "not yet fully supported and has not been tested for FIPS compliance". | `docs-fips-osc-1-13-release-notes.txt:31-36` | Kata: FIPS supported per Red Hat. Kata-remote (peer pods, e.g. cloud installs): not claimed by Red Hat. | — (no Kata pod in the live FIPS probes). |
+| Agent Sandbox controller (`agent-sandbox-rhel9-operator` 0.9.0) | No FIPS statement found in the sources we checked (OSC docs cover Kata, not the Agent Sandbox operator). | — | Unknown. | — |
+| OpenShell gateway (interim ODH image `opendatahub/odh-openshell-gateway` v0.1.7-rhaiv.0) | Red Hat builds it (Konflux, UBI9 toolchain, `ubi-minimal-pqc` base) but publishes no FIPS statement for it. Upstream OpenShell explicitly disclaims deployment FIPS compliance (see §2). Binary inspection: statically linked **aws-lc-rs 0.44.0 + rustls**, no OpenSSL linkage, no FIPS-validated module involved (§2). | `Dockerfile.konflux.gateway:23`, `Dockerfile.konflux.gateway:105-107`, `CRYPTO.md:3-8` | Runs on a FIPS cluster; its own crypto (TLS, hashing, AEAD, signing) is **not** FIPS validated. | Kernel FIPS on in the gateway container (`B-kernel-fips.txt:25-27`); the image's `/etc/crypto-policies/config` reads `FIPS` at run time, but the binary uses no system OpenSSL (`B-userspace.txt:47-57`). Its own TLS negotiates ChaCha20-Poly1305 (TLS 1.3 and 1.2) and the hybrid group `X25519MLKEM768`, and refuses non-ECDHE CBC (`B-tls-probes.txt:23-24, 63-64, 84, 103, 119`) — not restricted to FIPS algorithms, as stated. |
+| OpenShell supervisor (interim ODH image) | Same build chain and same disclaimers as the gateway; binary inspection shows the same static aws-lc-rs stack (§2). | `Dockerfile.konflux.supervisor:31`, `Dockerfile.konflux.supervisor:109`, `Cargo.toml:17` | Runs on a FIPS cluster; its own crypto is **not** FIPS validated. | Kernel FIPS on in the supervisor container (`B-kernel-fips.txt:21-23`); its TLS was not probed. |
+| OpenShell sandbox runtime (binary copied into agent workloads) | Same workspace crypto selection; built fully static (`-C target-feature=+crt-static`), so it carries its crypto inside the binary — no chance of picking up a FIPS-validated system library from the workload image at runtime. | `Dockerfile.konflux.sandbox:11`, `Dockerfile.konflux.sandbox:106`, `Cargo.toml:17` | Runs on a FIPS cluster; its own crypto is **not** FIPS validated. | The lt13 sandbox workload (UBI 9.9 image) shows the RHEL OpenSSL FIPS provider active and crypto policy `FIPS` (`B-userspace.txt:27-36`), with kernel FIPS on (`B-kernel-fips.txt:17-19`); the static runtime binary's own crypto is unaffected by either. |
+| oauth2-proxy (`hi/oauth2-proxy`, Red Hat Hardened Images) | The Red Hat Hardened Images catalog lets you "filter the tags to display only Federal Information Processing Standard (FIPS) variants" — FIPS variants exist as a catalog concept. | `docs-fips-red-hat-hardened-images-overview.txt:79` | FIPS variants are offered in the Hardened Images catalog; whether the digest we pin (`repo/mirror/images.md:22`) is a FIPS variant is **unverified** — check the catalog (images.redhat.com) before claiming it. | Crypto state not readable by exec: the container is a scratch-style image with no shell or file utilities (`B-userspace.txt:81-95`). |
+| PostgreSQL (`hi/postgresql`, Red Hat Hardened Images) | Same Hardened Images catalog statement as oauth2-proxy. | `docs-fips-red-hat-hardened-images-overview.txt:79` | Same as oauth2-proxy: FIPS variants exist; our pinned digest's variant unverified. | — (not probed live). |
+| Keycloak (Red Hat build of Keycloak 26.x) | "Red Hat build of Keycloak uses Bouncy Castle (BC) FIPS libraries to provide FIPS 140-2. BC is indeed a certified FIPS 140-3 implementation, but also needs a certified stack (Operative system and Java VM)." (Conformance table, "Security Requirements for Cryptographic Modules (FIPS 140-2)": Supported / Certified.) | `docs-fips-rhbk-26-6-securing.txt:3480-3483` | FIPS supported per Red Hat **when the RHBK server is run in its FIPS configuration** (BC-FIPS provider on a certified OS/JVM stack). Running it as an ordinary non-FIPS container on our cluster is not itself a FIPS deployment of Keycloak. | — (not probed live for FIPS). |
 
 Notes on the table: "FIPS validated per Red Hat" reflects Red Hat's statements
 about module validation (RHEL core crypto components) — it is not our
 assertion. Where no Red Hat statement exists, the entry is "unknown" rather
-than inferred.
+than inferred. Live-evidence citations (`B-kernel-fips.txt`, `B-userspace.txt`,
+`B-tls-probes.txt`) refer to files in `tests/results/live-blockB2/`, collected
+2026-12-10 on a shared OpenShift 4.22 test cluster installed with `fips: true`
+(read-only `oc exec` and outbound `openssl s_client`; summary in
+`tests/results/live-blockB2/SUMMARY-B.md`, byte-complete probe output in
+`tests/results/live-blockB2/B-tls-raw.txt`). "Observed live" cells record
+measured values; where an interpretation goes beyond the measurement it is
+labelled as Claude's reading (`FINDINGS.md` §22, workspace root).
 
 ## 2. OpenShell crypto: what each binary uses
 
@@ -145,6 +158,22 @@ evidence for and cites Red Hat's own statements; it does not speak for Red Hat.
 > and PostgreSQL digests are FIPS variants. Customers with FIPS requirements
 > should assess the OpenShell components as outside FIPS coverage.
 
+Live evidence (2026-12-10). The section 4 probes were run read-only against a
+shared OpenShift 4.22 test cluster installed with `fips: true`
+(`tests/results/live-blockB2/SUMMARY-B.md`). They confirmed the statement
+above at every layer where Red Hat's FIPS statements apply: the node kernel
+and every probed container read `fips_enabled` = 1
+(`B-kernel-fips.txt:17-31`), the UBI 9.9 sandbox userland runs the RHEL
+OpenSSL FIPS provider with crypto policy `FIPS` (`B-userspace.txt:27-36`), and
+the OpenShift router negotiates only AES-GCM with P-256, refusing ChaCha20,
+ML-KEM and non-ECDHE CBC (`B-tls-probes.txt:132-133, 165, 176, 186, 197`). The
+gateway's own TLS does not restrict itself — rustls/aws-lc does not read
+`fips_enabled` — negotiating ChaCha20-Poly1305 on TLS 1.3 and 1.2 and the
+hybrid group `X25519MLKEM768` (`B-tls-probes.txt:23-24, 63-64, 84, 103, 119`).
+The claim boundary is unchanged: the cluster and router layers behave as FIPS,
+and the OpenShell components remain outside FIPS coverage (Claude's reading,
+`FINDINGS.md` §22).
+
 Explicitly **not** claimed:
 
 - No statement that the OpenShell gateway, supervisor, or sandbox runtime is
@@ -160,7 +189,11 @@ Explicitly **not** claimed:
 ## 4. How to check on a FIPS cluster (O16)
 
 Run these during O16 on the real cluster. Expected results assume the cluster
-was installed with `fips: true`.
+was installed with `fips: true`. Probes 1, 2 and 4 were executed read-only on
+2026-12-10 against a shared OpenShift 4.22 test cluster installed with
+`fips: true`; their observed results are in the §1 table, under step 2, and in
+the step 4 table below. Live-evidence citations (`B-*`) refer to
+`tests/results/live-blockB2/`.
 
 1. **Nodes are in FIPS mode.** The kernel command line carries `fips=1`, set
    at install time (it cannot be enabled after deployment,
@@ -182,6 +215,22 @@ was installed with `fips: true`.
    `/proc` is the pod VM's kernel, so this same command shows whether the Kata
    guest booted in FIPS mode.
 
+   Observed live (2026-12-10): `fips_enabled` = 1 for the sandbox workload
+   (lt13, UBI 9.9 image), the supervisor, the gateway and the dashboard
+   containers — four vantage points on the same host kernel
+   (`B-kernel-fips.txt:17-31`). Userspace reads on the same pods
+   (`B-userspace.txt`): the UBI 9.9 sandbox shows OpenSSL 3.5.9 with the
+   "Red Hat Enterprise Linux 9 - OpenSSL FIPS Provider" active and
+   `update-crypto-policies --show` = `FIPS` (`B-userspace.txt:15-36`). The
+   gateway image's `/etc/crypto-policies/config` reads `FIPS` at run time
+   (`B-userspace.txt:56-57`) — differing from the build-time `DEFAULT:PQ`
+   recorded in §2 — but the gateway ships no `openssl` or
+   `update-crypto-policies` binary and does not use system OpenSSL, so that
+   file does not change its TLS. The dashboard image is Alpine 3.20 (no
+   crypto-policies machinery, `B-userspace.txt:62-78`) and the oauth2-proxy
+   image is a scratch-style image with no shell or file utilities, so their
+   crypto state cannot be read by exec (`B-userspace.txt:81-95`).
+
 3. **The Kata guest.** `oc exec` into a pod using the `kata` RuntimeClass and
    read `/proc/sys/crypto/fips_enabled`; `1` there means the pod VM kernel came
    up in FIPS mode (OSC 1.13 claims FIPS support for the `kata` class,
@@ -196,7 +245,11 @@ was installed with `fips: true`.
    openssl s_client -connect <gateway-route-host>:443 -servername <gateway-route-host> -tls1_2 </dev/null
    ```
 
-   Read the negotiated `Cipher` and `Server Temp Key`/groups lines. What would
+   Read the negotiated `Cipher` and `Server Temp Key`/groups lines. (Note:
+   OpenSSL 3.5 — the version used for the live probes, 3.5.9 — does not print
+   the legacy `Server Temp Key` line; it prints `Negotiated TLS1.3 group: …`
+   for TLS 1.3 and `Peer Temp Key: …` for TLS 1.2, `B-tls-probes.txt:9-10`.)
+   What would
    show **non-FIPS crypto in use** at the OpenShell layer:
 
    - A `TLS_CHACHA20_POLY1305_SHA256` (or any ChaCha20-Poly1305) negotiated
@@ -220,6 +273,34 @@ was installed with `fips: true`.
    distinguish cluster-level (RHEL) TLS from OpenShell-level TLS. Red Hat
    itself notes OCP 4.22 TLS FIPS support is incomplete
    (`docs-fips-ocp-4-22-installation-overview.txt:810`).
+
+   Observed live (2026-12-10, external probes to `<gateway-route-host>` — the
+   gateway's passthrough Route, i.e. the gateway's own TLS — and to an
+   edge/Redirect dashboard route on the same cluster, i.e. OpenShift router
+   TLS; the console route matched the router column in every probe). Raw
+   output: `tests/results/live-blockB2/B-tls-raw.txt`; extracts with the
+   commands printed verbatim: `B-tls-probes.txt`.
+
+   | Probe | Gateway (own TLS, passthrough Route) | Router (edge-terminated Route) |
+   |---|---|---|
+   | `-tls1_3` (default offer) | TLSv1.3, `TLS_AES_256_GCM_SHA384`, group `X25519MLKEM768` (`B-tls-probes.txt:23-24`) | TLSv1.3, `TLS_AES_128_GCM_SHA256`, group `ECDH prime256v1` (`B-tls-probes.txt:132-133`) |
+   | `-tls1_2` (default offer) | TLSv1.2, `ECDHE-ECDSA-AES256-GCM-SHA384`, peer temp key `X25519, 253 bits` (`B-tls-probes.txt:43-44`) | TLSv1.2, `ECDHE-RSA-AES128-GCM-SHA256`, peer temp key `ECDH prime256v1` (`B-tls-probes.txt:150-151`) |
+   | `-tls1_3 -ciphersuites TLS_CHACHA20_POLY1305_SHA256` | Negotiated `TLS_CHACHA20_POLY1305_SHA256`, group `X25519MLKEM768` (`B-tls-probes.txt:63-64`) | Handshake failure, TLS alert 40 (`B-tls-probes.txt:165`) |
+   | `-tls1_2 -cipher 'ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-CHACHA20-POLY1305'` | Negotiated `ECDHE-ECDSA-CHACHA20-POLY1305`, peer temp key `X25519` (`B-tls-probes.txt:83-84`) | Handshake failure, TLS alert 40 (`B-tls-probes.txt:176`) |
+   | `-tls1_3 -groups X25519MLKEM768` | Negotiated, group `X25519MLKEM768` (`B-tls-probes.txt:103-104`) | Handshake failure, TLS alert 40 (`B-tls-probes.txt:186`) |
+   | `-tls1_2 -cipher AES128-SHA` (non-ECDHE CBC) | Handshake failure, TLS alert 40 (`B-tls-probes.txt:119`) | Handshake failure, TLS alert 40 (`B-tls-probes.txt:197`) |
+
+   Reading: the gateway negotiates ChaCha20-Poly1305 on both TLS versions and
+   the hybrid group `X25519MLKEM768`, refusing only non-ECDHE CBC — a
+   `fips: true` cluster does not change the gateway's offer, exactly as
+   predicted above. The router behaves like FIPS-mode RHEL OpenSSL (AES-GCM
+   with P-256 only; ChaCha20, ML-KEM and CBC refused) — that interpretation is
+   Claude's reading (`FINDINGS.md` §22); no FIPS verdict is drawn from TLS
+   negotiation alone. Certificate verification failures in the raw output
+   (rc 21/20 for the gateway's `CN=openshell-server` cert, rc 19 for the
+   router's cluster CA) are expected when the cluster CA is not in the probing
+   host's trust store and do not affect the negotiated values
+   (`SUMMARY-B.md:40-45`).
 
 5. **Runtime plumbing.** Confirm the sandbox runtime is CRI-O/Kata as expected
    — OCP tells you to use CRI-O so containers know the host uses FIPS modules
@@ -257,6 +338,12 @@ was installed with `fips: true`.
    incomplete — router/Haproxy TLS, ingress TLS, or platform Go clients — and
    does it affect route-terminated TLS to the OpenShell gateway on a FIPS
    cluster?
+8. Will the RHOAI-built gateway offer a FIPS-restricted TLS configuration (no
+   ChaCha20, no ML-KEM hybrid) on FIPS clusters? As of 2026-12-10 the interim
+   ODH gateway does not: ChaCha20-Poly1305 (TLS 1.3 and 1.2) and the
+   `X25519MLKEM768` hybrid group all negotiate on a shared OpenShift 4.22
+   cluster installed with `fips: true` (§4), so a FIPS-restricted mode would
+   be new behavior in the RHOAI builds.
 
 ### Source files
 
@@ -277,3 +364,10 @@ was installed with `fips: true`.
 - Image binary inspection: files copied out of
   `quay.io/opendatahub/odh-openshell-{gateway,supervisor,sandbox}` (interim
   ODH images, digests in `repo/mirror/images.md:13-15`).
+- Live-cluster probes (2026-12-10, shared OpenShift 4.22 test cluster
+  installed with `fips: true`; read-only `oc exec` and outbound
+  `openssl s_client`): `tests/results/live-blockB2/SUMMARY-B.md`,
+  `B-kernel-fips.txt`, `B-userspace.txt`, `B-tls-probes.txt` (extracts) and
+  `B-tls-raw.txt` (byte-complete probe output). Claude's reading is recorded
+  in the workspace-root `FINDINGS.md` §22, "2B L-T17" bullet
+  (`FINDINGS.md:643-657`).
