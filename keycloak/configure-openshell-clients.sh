@@ -5,6 +5,16 @@
 # configure-openshell-clients.sh — create or update the OpenShell OIDC objects
 # in a Red Hat build of Keycloak (RHBK) realm, using the kcadm.sh Admin CLI.
 #
+# Run this script from a scratch directory: it writes
+# secrets/dashboard-client-secret.txt relative to the current directory
+# (SECRET_FILE below), so a run from the wrong directory would overwrite
+# whatever that path already holds.
+#
+# Tested against the RHBK 26.6.9 kcadm (keycloak-admin-cli-26.6.9.redhat-00002)
+# on 2026-12-10 (FINDINGS.md section 22, L-T11). That kcadm rejects "--config"
+# before the subcommand ("Unknown options: '--config'", exit 2), so every call
+# in this script appends the option after the subcommand arguments.
+#
 # Idempotent: realm roles, groups, clients, protocol mappers and the default
 # client scope that carries the realm-roles claim are created when missing and
 # reconciled when they already exist. Nothing is deleted.
@@ -45,12 +55,22 @@
 #                          (default: master)
 #   KC_CACERT              Optional CA bundle (PEM) that signed the Keycloak
 #                          TLS certificate when it is not in the system trust
-#                          store; registered with `kcadm.sh config truststore`.
-#                          Must be a PEM bundle ("-----BEGIN CERTIFICATE-----");
-#                          JKS/PKCS12 stores are refused because they would
-#                          need a password on the command line (security
-#                          review SR-09). Convert with `keytool -importkeystore`
-#                          or `openssl pkcs12 -in <store> -nokeys` first.
+#                          store. The script wraps the system CA bundle plus
+#                          this file into a temporary PKCS12 truststore
+#                          (public certificates only) in its private work
+#                          directory and hands it to the JVM through KC_OPTS,
+#                          which kcadm.sh passes on to java. It is NOT
+#                          registered with the Admin CLI's truststore
+#                          subcommand: on RHBK 26.6.9 a PEM registered there
+#                          makes the next `config credentials` demand a
+#                          truststore password (FINDINGS.md section 22,
+#                          L-T11). Must be a PEM bundle
+#                          ("-----BEGIN CERTIFICATE-----"); JKS/PKCS12 stores
+#                          are refused (security review SR-09). Convert with
+#                          `keytool -importkeystore` or
+#                          `openssl pkcs12 -in <store> -nokeys` first, or —
+#                          simpler — install the CA into the system trust
+#                          store and leave KC_CACERT unset.
 #   CLI_CLIENT_ID          Optional override for the CLI client id
 #                          (default: openshell-cli-${OPENSHELL_NAMESPACE})
 #   KCADM                  Optional path to kcadm.sh (default: kcadm.sh on PATH)
@@ -89,10 +109,15 @@ Required environment:
 
 Optional environment:
   KC_ADMIN_REALM     realm to authenticate against (default: master)
-  KC_CACERT          PEM CA bundle for the Keycloak TLS certificate
-                     (must contain "-----BEGIN CERTIFICATE-----"; JKS/PKCS12
-                     stores are refused — they would need a password argument,
-                     visible in `ps`)
+  KC_CACERT          PEM CA bundle for the Keycloak TLS certificate when
+                     it is not in the system trust store; the script wraps
+                     the system bundle plus this file into a temporary
+                     PKCS12 truststore (public certs only) and hands it to
+                     the JVM via KC_OPTS. Must contain
+                     "-----BEGIN CERTIFICATE-----"; JKS/PKCS12 stores are
+                     refused — they would need a password argument, visible
+                     in `ps`. Alternative: install the CA into the system
+                     trust store and leave KC_CACERT unset.
   CLI_CLIENT_ID      override for the CLI client id
                      (default: openshell-cli-<OPENSHELL_NAMESPACE>)
   KCADM              path to kcadm.sh (default: kcadm.sh on PATH)
@@ -168,22 +193,39 @@ esac
 DASH_URL="https://${CONSOLE_HOST}"
 
 WORK_DIR="$(mktemp -d)"
+# On exit the whole work directory is deleted, including the temporary
+# PKCS12 truststore built from KC_CACERT (truststore.p12), its
+# per-certificate input files and its throwaway password file.
 trap 'rm -rf "$WORK_DIR"' EXIT
 KC_CONFIG="${WORK_DIR}/kcadm.config"
+# System trust bundle the temporary PKCS12 truststore is seeded from
+# (RHEL/Fedora update-ca-trust output); used only when it exists.
+SYSTEM_CA_BUNDLE="${SYSTEM_CA_BUNDLE:-/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem}"
+# Set by configure_tls() when KC_CACERT is used; TRUSTSTORE_PW is empty for a
+# passwordless store (kept for clarity; the store built here always carries a
+# throwaway password, see configure_tls).
+TRUSTSTORE_P12=""
+TRUSTSTORE_PW=""
 
 # Run one kcadm.sh call against this run's private config file (the Admin CLI
 # stores its tokens there; keep it out of $HOME/.keycloak, see
-# docs-rhbk-server-admin-guide-26-6.txt:14087-14088). In --dry-run mode the
-# command is printed instead. No argument printed here ever contains a secret
-# value: the admin password travels via KC_CLI_PASSWORD, the client secret is
-# only ever received and written to a file, never reprinted.
+# docs-rhbk-server-admin-guide-26-6.txt:14087-14088). --config is appended
+# AFTER the subcommand: the RHBK 26.6.9 kcadm rejects it before the
+# subcommand ("Unknown options: '--config'", exit 2; FINDINGS.md section 22,
+# L-T11), and appending it at the end of the argument list works for every
+# call form, including the two-word `config credentials` subcommand. In
+# --dry-run mode the command is printed instead, in the same order. No
+# argument printed here ever contains a secret value: the admin password
+# travels via KC_CLI_PASSWORD, the client secret is only ever received and
+# written to a file, never reprinted.
 kc() {
 	if [ "$DRY_RUN" = true ]; then
-		printf 'DRY-RUN: kcadm.sh --config %s' "$KC_CONFIG"
+		printf 'DRY-RUN: kcadm.sh'
 		printf ' %s' "$@"
+		printf ' --config %s' "$KC_CONFIG"
 		printf '\n'
 	else
-		"$KCADM" --config "$KC_CONFIG" "$@"
+		"$KCADM" "$@" --config "$KC_CONFIG"
 	fi
 }
 
@@ -216,28 +258,79 @@ items = json.load(open(sys.argv[1]))
 sys.exit(0 if any(x == sys.argv[2] for x in items) else 1)' "$1" "$2"
 }
 
+# TLS trust material for kcadm.sh on RHBK 26.6.9. Registering a PEM with the
+# Admin CLI's truststore subcommand succeeds, but the following
+# `config credentials` then fails with "Console is not active, but truststore
+# password is required" (FINDINGS.md section 22, L-T11). Instead, the system
+# CA bundle plus KC_CACERT are wrapped into a temporary PKCS12 store holding
+# public certificates only, and the store is handed to the JVM through
+# KC_OPTS, which kcadm.sh passes on to java.
 configure_tls() {
 	[ -n "${KC_CACERT:-}" ] || return 0
 	[ -r "$KC_CACERT" ] || die "cannot read KC_CACERT: ${KC_CACERT}"
-	# Only PEM bundles are accepted: they need no password argument. JKS and
-	# PKCS12 stores would need a password passed on the kcadm.sh command
-	# line, which another local user could read from `ps` (security review
-	# SR-09); the RHBK docs mark password command options "generally not
-	# recommended" (docs-rhbk-server-admin-guide-26-6.txt:14057). Refuse
-	# anything that does not look like a PEM bundle instead of failing later
-	# inside kcadm.sh with a store-format error.
+	command -v keytool > /dev/null 2>&1 ||
+		die "keytool is required to build the temporary truststore (ships with the same JDK/JRE that runs kcadm.sh)"
+	command -v openssl > /dev/null 2>&1 ||
+		die "openssl is required to build the temporary truststore"
+	# Only PEM bundles are accepted: they carry public certificates and are
+	# readable without a password. JKS and PKCS12 input stores are refused —
+	# reading them needs a password argument, which another local user could
+	# see in `ps` (security review SR-09; the RHBK docs mark password command
+	# options "generally not recommended",
+	# docs-rhbk-server-admin-guide-26-6.txt:14057) — and a store can hold
+	# private keys. Convert with `keytool -importkeystore` or
+	# `openssl pkcs12 -in <store> -nokeys` first, or install the CA into the
+	# system trust store and leave KC_CACERT unset.
 	if ! grep -q -- '-----BEGIN CERTIFICATE-----' "$KC_CACERT"; then
-		die "KC_CACERT must be a PEM bundle (expected '-----BEGIN CERTIFICATE-----' in ${KC_CACERT}); JKS/PKCS12 stores are not supported here — convert them first (keytool -importkeystore, or openssl pkcs12 -in <store> -nokeys)"
+		die "KC_CACERT must be a PEM bundle (expected '-----BEGIN CERTIFICATE-----' in ${KC_CACERT}); JKS/PKCS12 stores are not supported here — convert them first (keytool -importkeystore, or openssl pkcs12 -in <store> -nokeys), or install the CA into the system trust store and leave KC_CACERT unset"
 	fi
-	if [ "$DRY_RUN" = true ]; then
-		echo "DRY-RUN: kcadm.sh --config ${KC_CONFIG} config truststore ${KC_CACERT}"
-		return 0
-	fi
-	# Documented Admin CLI mechanism for a private CA
-	# (docs-rhbk-server-admin-guide-26-6.txt:14054). A PEM bundle needs no
-	# password argument.
-	"$KCADM" --config "$KC_CONFIG" config truststore "$KC_CACERT" > /dev/null
-	echo "Registered KC_CACERT with the Admin CLI truststore."
+	local bundle="${WORK_DIR}/truststore-input.pem"
+	local cert_dir="${WORK_DIR}/certs"
+	TRUSTSTORE_P12="${WORK_DIR}/truststore.p12"
+	# Seed the store with the system trust bundle: setting
+	# javax.net.ssl.trustStore REPLACES the JVM's default cacerts instead of
+	# merging with it, so the default roots must be carried over. KC_CACERT
+	# adds the private CA. Without a system bundle, KC_CACERT alone is used.
+	{ cat "$SYSTEM_CA_BUNDLE" 2> /dev/null || true; cat "$KC_CACERT"; } > "$bundle"
+	mkdir -p "$cert_dir"
+	awk -v out="${cert_dir}/cert" \
+		'/-----BEGIN CERTIFICATE-----/{n++; f=out "." n} f != "" {print > f} /-----END CERTIFICATE-----/{close(f); f=""}' \
+		"$bundle"
+	local n_certs
+	n_certs="$(find "$cert_dir" -type f -name 'cert.*' | wc -l)"
+	[ "$n_certs" -gt 0 ] || die "no certificates found in ${KC_CACERT} (and ${SYSTEM_CA_BUNDLE})"
+	# Throwaway store password, generated per run and handed to keytool
+	# through a file (-storepass:file), never as a command-line argument.
+	# The password is not a secret: the store holds public CA certificates
+	# only, and it is visible in `ps` anyway through java's
+	# -Djavax.net.ssl.trustStorePassword property, by design. A passwordless
+	# store was tried first (addendum preference) and rejected on evidence:
+	# `openssl pkcs12 -export -nokeys -passout pass:` (openssl 3.5.9) builds
+	# a PKCS12 that Java loads with zero visible entries — the encrypted
+	# certificate bags cannot be read back with an empty password — so the
+	# store cannot serve as a truststore (tested 2026-12-10, OpenJDK 25;
+	# keytool itself refuses to create passwordless stores).
+	local pw_file="${WORK_DIR}/truststore.pw"
+	openssl rand -base64 24 > "$pw_file"
+	local cert_file i=0
+	for cert_file in "${cert_dir}"/cert.*; do
+		i=$((i + 1))
+		keytool -importcert -noprompt -alias "openshell-ca-${i}" -file "$cert_file" \
+			-keystore "$TRUSTSTORE_P12" -storetype PKCS12 \
+			-storepass:file "$pw_file" > /dev/null 2>&1 ||
+			die "keytool could not import ${cert_file} into the temporary truststore"
+	done
+	TRUSTSTORE_PW="$(head -n 1 "$pw_file")"
+	# Fail here, not at login, if the store did not build correctly.
+	keytool -list -keystore "$TRUSTSTORE_P12" -storetype PKCS12 \
+		-storepass:file "$pw_file" > /dev/null 2>&1 ||
+		die "the temporary PKCS12 truststore did not build correctly"
+	# kcadm.sh appends KC_OPTS to its java command line; exporting it here
+	# covers the login and every kc() call in this run. The truststore
+	# password property is required: without it the JVM falls back to its
+	# default password and reads zero certificates from the store.
+	export KC_OPTS="${KC_OPTS:-} -Djavax.net.ssl.trustStore=${TRUSTSTORE_P12} -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=${TRUSTSTORE_PW}"
+	echo "Using a temporary PKCS12 truststore (public certs only) built from the system CA bundle and KC_CACERT."
 }
 
 login() {
@@ -254,9 +347,11 @@ login() {
 	KC_CLI_PASSWORD="$(cat "$KC_ADMIN_PASSWORD_FILE")"
 	[ -n "$KC_CLI_PASSWORD" ] || die "${KC_ADMIN_PASSWORD_FILE} is empty"
 	# Assignment-prefix, not an argument: the value stays out of `ps` output.
-	KC_CLI_PASSWORD="$KC_CLI_PASSWORD" "$KCADM" --config "$KC_CONFIG" \
+	# --config appended after the subcommand (RHBK 26.6.9 kcadm rejects it
+	# before the subcommand; see kc() above).
+	KC_CLI_PASSWORD="$KC_CLI_PASSWORD" "$KCADM" \
 		config credentials --server "$KC_URL" --realm "$KC_ADMIN_REALM" \
-		--user "$KC_ADMIN_USER" > /dev/null ||
+		--user "$KC_ADMIN_USER" --config "$KC_CONFIG" > /dev/null ||
 		die "kcadm.sh could not authenticate ${KC_ADMIN_USER} against ${KC_URL} (realm ${KC_ADMIN_REALM})"
 	unset KC_CLI_PASSWORD
 }
@@ -585,7 +680,7 @@ sys.exit(0 if any((m.get("protocolMapper") == "oidc-audience-mapper" and (m.get(
 fetch_dashboard_secret() {
 	if [ "$DRY_RUN" = true ]; then
 		echo "DRY-RUN: mkdir -p secrets (mode 0700)"
-		echo "DRY-RUN: kcadm.sh --config ${KC_CONFIG} get clients/<dashboard-uuid>/client-secret -r ${KC_REALM}"
+		echo "DRY-RUN: kcadm.sh get clients/<dashboard-uuid>/client-secret -r ${KC_REALM} --config ${KC_CONFIG}"
 		echo "DRY-RUN: write the value from that response to ${SECRET_FILE} (mode 0600; value not printed)"
 		return 0
 	fi
@@ -629,9 +724,10 @@ main() {
 
 	if [ "$DRY_RUN" = true ]; then
 		if [ -n "${KC_CACERT:-}" ]; then
-			echo "DRY-RUN: kcadm.sh --config ${KC_CONFIG} config truststore ${KC_CACERT} (PEM bundle)"
+			echo "DRY-RUN: keytool -importcert -storetype PKCS12 (one call per certificate): build the temporary ${WORK_DIR}/truststore.p12 from ${SYSTEM_CA_BUNDLE} + ${KC_CACERT} (public certs only; throwaway store password passed to keytool via -storepass:file)"
+			echo "DRY-RUN: export KC_OPTS=\"\${KC_OPTS:-} -Djavax.net.ssl.trustStore=${WORK_DIR}/truststore.p12 -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=<throwaway, public certs only>\" (every kcadm.sh call below inherits this)"
 		fi
-		echo "DRY-RUN: (login) KC_CLI_PASSWORD=<redacted> kcadm.sh --config ${KC_CONFIG} config credentials --server ${KC_URL} --realm ${KC_ADMIN_REALM} --user ${KC_ADMIN_USER}"
+		echo "DRY-RUN: (login) KC_CLI_PASSWORD=<redacted> kcadm.sh config credentials --server ${KC_URL} --realm ${KC_ADMIN_REALM} --user ${KC_ADMIN_USER} --config ${KC_CONFIG}"
 	else
 		command -v "$KCADM" > /dev/null 2>&1 ||
 			die "kcadm.sh not found on PATH; install the RHBK 26.x Admin CLI or set KCADM"

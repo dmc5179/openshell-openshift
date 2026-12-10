@@ -72,7 +72,12 @@ needs (`installer/config-examples/config.example-rhoai-3.6-postgresql-keycloak.j
 Requires `kcadm.sh` from a RHBK 26.x installation (`bin/kcadm.sh`,
 `docs-rhbk-server-admin-guide-26-6.txt:14020-14026`) and `python3` for JSON
 parsing. Nothing is run against a cluster or server by this repository; the
-script itself is what an operator runs.
+script itself is what an operator runs. Run it from a scratch directory: it
+writes `secrets/dashboard-client-secret.txt` relative to the current
+directory. Tested against the RHBK 26.6.9 kcadm
+(`keycloak-admin-cli-26.6.9.redhat-00002`) on 2026-12-10 (FINDINGS.md
+section 22, L-T11); that kcadm rejects `--config` before the subcommand, so
+the script appends the option after the subcommand arguments on every call.
 
 ```shell
 export KC_URL='https://keycloak.example.com'
@@ -109,19 +114,40 @@ and reconciled to the design values otherwise (dashboard redirect settings,
 login-flow flags, default client scopes, audience mappers). Nothing is
 deleted, and users are never created or modified.
 
-`KC_CACERT` is registered with `kcadm.sh config truststore`
-(`docs-rhbk-server-admin-guide-26-6.txt:14054`) and **must be a PEM bundle**
-(the script checks for `-----BEGIN CERTIFICATE-----` and refuses anything
-else). JKS/PKCS12 stores are deliberately not supported: they would need a
-`--trustpass` password argument, which is visible in `ps` output to other
-local users (security review SR-09; the RHBK docs mark password command
-options "generally not recommended",
-`docs-rhbk-server-admin-guide-26-6.txt:14057`). Convert a store to PEM first
-(`keytool -importkeystore`, or `openssl pkcs12 -in <store> -nokeys`). Note
-this path is the one part of the script not exercised against a live server
-during this task (O9 forbids Keycloak access); if your kcadm build's
-`config truststore` wants different arguments, check
-`kcadm.sh config truststore --help`.
+`KC_CACERT` (when set) is wrapped — together with the system CA bundle — into
+a temporary PKCS12 truststore holding public certificates only, and that
+store is handed to the JVM with
+`KC_OPTS="-Djavax.net.ssl.trustStore=<p12> -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=<throwaway>"`,
+which `kcadm.sh` passes on to java; the store is deleted with the script's
+work directory on exit. It **must be a PEM bundle** (the script checks for
+`-----BEGIN CERTIFICATE-----` and refuses anything else). JKS/PKCS12 stores
+are deliberately not accepted as input: reading them needs a password
+argument, which is visible in `ps` output to other local users (security
+review SR-09; the RHBK docs mark password command options "generally not
+recommended", `docs-rhbk-server-admin-guide-26-6.txt:14057`). Convert a
+store to PEM first (`keytool -importkeystore`, or
+`openssl pkcs12 -in <store> -nokeys`).
+
+Why not `kcadm.sh config truststore` with the PEM: on RHBK 26.6.9 that call
+succeeds, but the next `config credentials` fails with "Console is not
+active, but truststore password is required" (FINDINGS.md section 22, L-T11).
+The store password itself exists because a passwordless PKCS12 does not
+work: a store built with `openssl pkcs12 -export -nokeys -passout pass:`
+(openssl 3.5.9) loads in Java with zero visible entries (tested 2026-12-10,
+OpenJDK 25), so the store is built with `keytool -importcert` and a throwaway
+password generated per run, passed to keytool through a file
+(`-storepass:file`), never as a command-line argument. The password protects
+nothing — the store holds public CA certificates only — and it is visible in
+`ps` through the java property by design. The system bundle is included
+because setting `javax.net.ssl.trustStore` replaces (not merges) the JVM's
+default cacerts.
+
+Alternative, often simpler: install the ingress CA into the system trust
+store (RHEL: copy the PEM to `/etc/pki/ca-trust/source/anchors/` and run
+`update-ca-trust extract`) and leave `KC_CACERT` unset; kcadm.sh then uses
+the JVM defaults. The KC_OPTS mechanism itself was what the live L-T11 run
+used successfully; the in-script store build is verified by a local store
+build + JDK trust-manager load test, not against a live Keycloak.
 
 ## Method 2: realm-import.yaml (new realm)
 
@@ -183,7 +209,8 @@ curl --cacert ingress-ca.crt \
 ```
 
 `oidc.issuer` must match this string exactly. The same CA (as `KC_CACERT`)
-also serves for `kcadm.sh config truststore`, see Method 1.
+also serves for kcadm.sh's TLS trust (see Method 1: a temporary PKCS12
+truststore passed to the JVM with `KC_OPTS`).
 
 ## Outputs -> installer `oidc` block
 
@@ -295,9 +322,12 @@ Line-by-line against `installer/keycloak-dev-guide.md` and
    dir 0700/file 0600 (`DESIGN.md:76-77`).
 10. **TLS handling.** The helper builds a curl bundle from the system roots
     plus the ingress CA
-    (`keycloak-dev-guide-create-openshell-clients.sh:105-124`). We pass
-    `KC_CACERT` to `kcadm.sh config truststore`
-    (`docs-rhbk-server-admin-guide-26-6.txt:14054`).
+    (`keycloak-dev-guide-create-openshell-clients.sh:105-124`). We wrap the
+    system CA bundle plus `KC_CACERT` into a temporary PKCS12 truststore
+    (public certs only) and pass it to the JVM with `KC_OPTS`
+    (`-Djavax.net.ssl.trustStore=...`); the RHBK 26.6.9 Admin CLI PEM
+    truststore path breaks the following `config credentials`
+    (FINDINGS.md section 22, L-T11).
 11. **Out of scope here.** The dev guide's image mirroring and
     `ImageDigestMirrorSet` section (`keycloak-dev-guide.md:382-504`) belongs
     to the air-gap mirror work (`mirror/`), not to Keycloak configuration; the
@@ -307,8 +337,14 @@ Line-by-line against `installer/keycloak-dev-guide.md` and
 
 ## Not checked in this task
 
-O9 forbids running anything against a cluster or Keycloak server, so the
-script's live path, the CR import, and the `kcadm.sh config truststore`
-argument forms for a PEM bundle are unverified against a real server. The
-`--dry-run` output (saved as `dry-run.txt`) is the checked behavior; run the
-dry-run first in every environment.
+O9 forbids running anything against a cluster or Keycloak server from this
+repository. Since then the script's Keycloak path was exercised live once
+against a disposable realm (`openshell-lt11`, run and deleted by
+rhoai-mass-aws-42 with Dan's approval on 2026-12-10, FINDINGS.md section 22
+L-T11): it passed and was idempotent, with the `--config` ordering and the
+KC_OPTS truststore worked around by hand — both are now built into the
+script. Still unverified against a live server: the in-script PKCS12
+truststore build (verified locally: store build + `keytool`/JDK
+trust-manager load test on 2026-12-10). The CR import remains unexercised.
+The `--dry-run` output (saved as `dry-run.txt`) is the checked behavior; run
+the dry-run first in every environment.
