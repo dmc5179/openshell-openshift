@@ -29,6 +29,12 @@ counted as a successful egress deny.
 
 No token or credential values are ever read or printed. Secret objects are
 only ever listed by name; their contents are never fetched.
+
+Every subcommand first prints one `target:` line naming the exact cluster it
+is about to talk to (server URL, context, `kubectl auth whoami` user) and
+aborts when kubectl cannot authenticate; `--kubeconfig` pins the kubeconfig
+file for every kubectl call so a default KUBECONFIG pointing at another
+cluster can never silently absorb the run.
 """
 
 import argparse
@@ -80,6 +86,16 @@ CONTEXT_ERROR = (
     "select a context with kubectl config use-context"
 )
 
+# Printed before any check on every subcommand (2026-12-10: a default
+# KUBECONFIG pointing at a different cluster silently absorbed validator
+# calls as 401s). Only the server URL, context name and whoami username are
+# printed; tokens, certificates and kubeconfig contents never are.
+TARGET_HEADER = "target: server={server} context={context} user={user}"
+AUTH_ERROR = (
+    "kubectl cannot authenticate to {server} (check --kubeconfig/--context; "
+    "your default KUBECONFIG may point at another cluster)"
+)
+
 # Subcommands that change cluster or sandbox state.
 WRITE_COMMANDS = ("lifecycle", "egress", "ca-trust", "maas")
 
@@ -119,21 +135,81 @@ def sh(cmd, input=None, timeout=120):
     )
 
 
+def kubeconfig_flags(args):
+    """Global kubectl flags selecting the kubeconfig file; [] when default."""
+    if getattr(args, "kubeconfig", None):
+        return ["--kubeconfig", args.kubeconfig]
+    return []
+
+
 def resolve_context(args):
     if args.context:
         return args.context
-    result = sh([args.kubectl_bin, "config", "current-context"], timeout=30)
+    # Cached so main() and the cmd_* bodies share one current-context call.
+    cached = getattr(args, "resolved_context", None)
+    if cached:
+        return cached
+    result = sh(
+        [args.kubectl_bin, *kubeconfig_flags(args), "config", "current-context"],
+        timeout=30,
+    )
     context = result.stdout.strip()
     if result.returncode or not context:
         raise ValueError(CONTEXT_ERROR)
+    args.resolved_context = context
     return context
 
 
 def kcmd(args, context, *rest, namespace=True):
-    cmd = [args.kubectl_bin, "--context", context]
+    cmd = [args.kubectl_bin, *kubeconfig_flags(args), "--context", context]
     if namespace:
         cmd += ["-n", args.namespace]
     return [*cmd, *rest]
+
+
+def print_target_header(args, context):
+    """Print the one `target:` line naming the cluster this run talks to.
+
+    Runs at the start of every subcommand, before any check, from the same
+    --context/--kubeconfig flags the checks use: a default
+    KUBECONFIG pointing at another cluster once absorbed validator calls
+    silently (401s, 2026-12-10). An `auth whoami` Unauthorized/401 aborts
+    the run instead of letting checks run against an expired or wrong
+    session; any other whoami failure (e.g. a kubectl too old for
+    `auth whoami`) falls back to user=unknown and the run continues. Only
+    the server URL, context name and whoami username are printed; tokens,
+    certificates and kubeconfig contents never are.
+    """
+    view = sh(
+        kcmd(
+            args,
+            context,
+            "config",
+            "view",
+            "--minify",
+            "-o",
+            "jsonpath={.clusters[0].cluster.server}",
+            namespace=False,
+        )
+    )
+    server = view.stdout.strip() if view.returncode == 0 else "unknown"
+    whoami = sh(
+        kcmd(
+            args,
+            context,
+            "auth",
+            "whoami",
+            "-o",
+            "jsonpath={.status.userInfo.username}",
+            namespace=False,
+        )
+    )
+    user = whoami.stdout.strip() if whoami.returncode == 0 else ""
+    print(TARGET_HEADER.format(server=server, context=context, user=user or "unknown"))
+    if whoami.returncode != 0:
+        detail = whoami.stderr or whoami.stdout
+        if "Unauthorized" in detail or "401" in detail:
+            raise ValueError(AUTH_ERROR.format(server=server))
 
 
 def kget_json(args, context, *rest, namespace=True):
@@ -917,6 +993,14 @@ def add_common(sp):
         "--context",
         help="Kube context; defaults to the current kubeconfig context",
     )
+    sp.add_argument(
+        "--kubeconfig",
+        help=(
+            "kubeconfig file passed to every kubectl call; pin the target "
+            "cluster instead of relying on the default KUBECONFIG "
+            "(recommended in automation)"
+        ),
+    )
     sp.add_argument("--kubectl-bin", default="kubectl", help="Path to the kubectl binary")
     sp.add_argument("--openshell-bin", default="openshell", help="Path to the OpenShell CLI")
 
@@ -1077,6 +1161,10 @@ def main(argv=None):
         return 2
     report = Report()
     try:
+        context = resolve_context(args)
+        # Header before every subcommand body: even a run that fails its
+        # first check names the cluster it talked to.
+        print_target_header(args, context)
         args.func(args, report)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Validation stopped: {error}", file=sys.stderr)

@@ -30,8 +30,11 @@ BASE = [
 NAMESPACE = "openshell"
 
 
-def kubectl(*rest, ns=NAMESPACE, context="test"):
-    cmd = ["kubectl", "--context", context]
+def kubectl(*rest, ns=NAMESPACE, context="test", kc=None):
+    cmd = ["kubectl"]
+    if kc:
+        cmd += ["--kubeconfig", kc]
+    cmd += ["--context", context]
     if ns:
         cmd += ["-n", ns]
     return [*cmd, *rest]
@@ -43,6 +46,18 @@ def openshell(*rest):
 
 def route(prefix):
     return lambda cmd: tuple(cmd[: len(prefix)]) == tuple(prefix)
+
+
+SERVER_URL = "https://api.example.invalid:6443"
+WHOAMI_USER = "admin"
+
+# Fallback responses for the two target-header probes print_target_header
+# runs before any check; explicit routes take precedence, so tests override
+# these (see TargetHeaderTests) instead of mutating them.
+DEFAULT_HEADER_ROUTES = (
+    (route(kubectl("config", "view", "--minify", ns=None)), [(SERVER_URL, 0)]),
+    (route(kubectl("auth", "whoami", ns=None)), [(WHOAMI_USER, 0)]),
+)
 
 
 class Clock:
@@ -68,7 +83,13 @@ class Router:
             if matcher(cmd):
                 if not queue:
                     raise AssertionError(f"too many calls: {cmd}")
-                stdout, code = queue.pop(0)
+                response = queue.pop(0)
+                stdout, code = response[0], response[1]
+                stderr = response[2] if len(response) > 2 else ""
+                return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=stderr)
+        for matcher, queue in DEFAULT_HEADER_ROUTES:
+            if matcher(cmd):
+                stdout, code = queue[0]
                 return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr="")
         raise AssertionError(f"unexpected command: {cmd}")
 
@@ -180,42 +201,47 @@ class HelpTests(ValidateCase):
 
 
 class StatusTests(ValidateCase):
-    def status_router(self, **overrides):
+    @staticmethod
+    def status_router(kc=None, **overrides):
         router = Router()
         # Chart 0.1.7: the gateway is StatefulSet `openshell`, not a Deployment
         # (live objects: tests/results/live-blockB1/A5-objects.txt:18-19).
         router.on(
-            route(kubectl("get", "statefulset", validate.GATEWAY_STATEFULSET)),
+            route(kubectl("get", "statefulset", validate.GATEWAY_STATEFULSET, kc=kc)),
             (json.dumps(workload_json()), 0),
         )
         router.on(
-            route(kubectl("get", "deployment", validate.DASHBOARD_DEPLOYMENT)),
+            route(kubectl("get", "deployment", validate.DASHBOARD_DEPLOYMENT, kc=kc)),
             (json.dumps(workload_json()), 0),
         )
         router.on(
-            route(kubectl("get", "crd", validate.SANDBOX_CRD, ns=None)),
+            route(kubectl("get", "crd", validate.SANDBOX_CRD, ns=None, kc=kc)),
             (json.dumps(crd_json()), 0),
         )
         if "configmap" in overrides:
             router.on(
-                route(kubectl("get", "configmap", validate.INGRESS_CA_CONFIGMAP)),
+                route(kubectl("get", "configmap", validate.INGRESS_CA_CONFIGMAP, kc=kc)),
                 overrides["configmap"],
             )
         router.on(
-            route(kubectl("get", "pods", "-l", validate.SUPERVISOR_COMPONENT_SELECTOR)),
+            route(
+                kubectl(
+                    "get", "pods", "-l", validate.SUPERVISOR_COMPONENT_SELECTOR, kc=kc
+                )
+            ),
             (json.dumps(pod_list(supervisor_pod())), 0),
         )
         router.on(
-            route(kubectl("logs", "-c", validate.SUPERVISOR_CONTAINER, "os-supervisor-sb1")),
+            route(kubectl("logs", "-c", validate.SUPERVISOR_CONTAINER, "os-supervisor-sb1", kc=kc)),
             overrides.get("supervisor_logs", ("INFO everything fine", 0)),
         )
         router.on(
-            route(kubectl("get", validate.SANDBOX_CRD)),
+            route(kubectl("get", validate.SANDBOX_CRD, kc=kc)),
             (overrides.get("sandboxes", '{"items": []}'), 0),
         )
         # Longer prefixes are matched first; the -l route above wins over this.
         router.on(
-            route(kubectl("get", "pods")),
+            route(kubectl("get", "pods", kc=kc)),
             (overrides.get("pods_response", '{"items": []}'), 0),
         )
         return router
@@ -820,6 +846,120 @@ class LeftoversTests(ValidateCase):
             self.assertTrue(matching, f"no kubectl call matching {prefix}")
             for cmd in matching:
                 self.assertEqual(cmd[-2:], ["-o", "json"], f"listing without -o json: {cmd}")
+
+
+class TargetHeaderTests(ValidateCase):
+    """The `target:` header, --kubeconfig pinning and the 401 fail-fast.
+
+    Added after a worker's default KUBECONFIG pointed at another cluster
+    (expired token) and validator calls went there silently as 401s
+    (2026-12-10)."""
+
+    KC = "/tmp/lab-kubeconfig"
+
+    def test_help_lists_kubeconfig_on_every_subcommand(self):
+        for command in ("status", "lifecycle", "egress", "ca-trust", "maas", "leftovers"):
+            with self.subTest(command=command):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    with self.assertRaises(SystemExit) as caught:
+                        validate.build_parser().parse_args([command, "--help"])
+                self.assertEqual(caught.exception.code, 0)
+                self.assertIn("--kubeconfig", output.getvalue())
+
+    def test_header_prints_server_context_user_before_any_check(self):
+        code, out, _, mocked = self.run_main(
+            ["status", *BASE], StatusTests.status_router()
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            f"target: server={SERVER_URL} context=test user={WHOAMI_USER}", out
+        )
+        # The header probes are the first two subprocess calls of the run.
+        first, second = (call.args[0] for call in mocked.call_args_list[:2])
+        self.assertIn("config", first)
+        self.assertIn("view", first)
+        self.assertIn("whoami", second)
+
+    def test_kubeconfig_is_passed_to_every_kubectl_call(self):
+        router = StatusTests.status_router(kc=self.KC)
+        # The header probes are kubectl calls too, so they need the flag as
+        # well; these explicit kc routes assert exactly that.
+        router.on(
+            route(kubectl("config", "view", "--minify", ns=None, kc=self.KC)),
+            (SERVER_URL, 0),
+        )
+        router.on(
+            route(kubectl("auth", "whoami", ns=None, kc=self.KC)), (WHOAMI_USER, 0)
+        )
+        code, _, _, mocked = self.run_main(
+            ["status", *BASE, "--kubeconfig", self.KC], router
+        )
+        self.assertEqual(code, 0)
+        kubectl_cmds = [
+            call.args[0] for call in mocked.call_args_list if call.args[0][0] == "kubectl"
+        ]
+        self.assertTrue(kubectl_cmds)
+        for cmd in kubectl_cmds:
+            self.assertIn("--kubeconfig", cmd)
+            self.assertEqual(cmd[cmd.index("--kubeconfig") + 1], self.KC)
+        # The header probes are kubectl calls too, so they carry the flag.
+        self.assertTrue(
+            [cmd for cmd in kubectl_cmds if "config" in cmd and "view" in cmd]
+        )
+        self.assertTrue([cmd for cmd in kubectl_cmds if "whoami" in cmd])
+
+    def test_no_kubeconfig_flag_is_added_when_not_given(self):
+        code, _, _, mocked = self.run_main(
+            ["status", *BASE], StatusTests.status_router()
+        )
+        self.assertEqual(code, 0)
+        for call in mocked.call_args_list:
+            self.assertNotIn("--kubeconfig", call.args[0])
+
+    def test_whoami_unauthorized_fails_fast_before_checks(self):
+        router = Router()
+        router.on(
+            route(kubectl("auth", "whoami", ns=None)),
+            (
+                "",
+                1,
+                "Error from server (Unauthorized): the server has asked for "
+                "the client to provide credentials",
+            ),
+        )
+        code, out, errors, mocked = self.run_main(["status", *BASE], router)
+        self.assertEqual(code, 1)
+        self.assertIn(f"kubectl cannot authenticate to {SERVER_URL}", errors)
+        self.assertIn("(check --kubeconfig/--context; your default KUBECONFIG may point at another cluster)", errors)
+        # The header still names the target, with user=unknown...
+        self.assertIn(f"target: server={SERVER_URL} context=test user=unknown", out)
+        # ...but no check ran: only the two header probes were spawned.
+        self.assertNotIn("PASS:", out)
+        self.assertNotIn("FAIL:", out)
+        self.assertEqual(mocked.call_count, 2)
+
+    def test_whoami_unsupported_falls_back_to_unknown_and_continues(self):
+        """Old kubectl/CLI without `auth whoami` support is user=unknown, not
+        a failure; only Unauthorized/401 aborts."""
+        router = StatusTests.status_router()
+        router.on(
+            route(kubectl("auth", "whoami", ns=None)),
+            ("", 1, "error: the server doesn't have a resource type SelfSubjectReview"),
+        )
+        code, out, _, _ = self.run_main(["status", *BASE], router)
+        self.assertEqual(code, 0)
+        self.assertIn(f"target: server={SERVER_URL} context=test user=unknown", out)
+        self.assertIn("PASS: gateway statefulset ready", out)
+
+    def test_header_line_contains_no_token_like_strings(self):
+        code, out, _, _ = self.run_main(
+            ["status", *BASE], StatusTests.status_router()
+        )
+        self.assertEqual(code, 0)
+        header = next(line for line in out.splitlines() if line.startswith("target:"))
+        for token_like in ("Bearer ", "eyJ", "BEGIN", "sha256~", "token=", "-----"):
+            self.assertNotIn(token_like, header)
 
 
 if __name__ == "__main__":

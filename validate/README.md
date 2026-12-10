@@ -19,12 +19,44 @@ and the in-sandbox key scan reports match counts only.
 |---|---|
 | `--namespace NAME` | install namespace (required) |
 | `--context NAME` | kube context; defaults to the current kubeconfig context (same behaviour as `repo/installer/verify.py:225-259`) |
+| `--kubeconfig PATH` | kubeconfig file passed to every `kubectl` call (header probes included); pin the target cluster instead of relying on the default `KUBECONFIG` — recommended in automation |
 | `--kubectl-bin PATH` | kubectl binary (default `kubectl`) |
 | `--openshell-bin PATH` | OpenShell CLI binary (default `openshell`) |
 
 Exit codes: `0` all checks passed, `1` at least one FAIL (or fatal error,
 printed as `Validation stopped: ...`), `2` a write subcommand was run
 without `--yes`.
+
+## Target header: know which cluster you are talking to
+
+Before any check, every subcommand prints exactly one header line:
+
+```text
+target: server=https://api.<cluster>.example.com:6443 context=<name> user=<whoami-user>
+```
+
+- `server` comes from `kubectl config view --minify -o
+  jsonpath={.clusters[0].cluster.server}` and `user` from `kubectl auth
+  whoami -o jsonpath={.status.userInfo.username}`, both run with the same
+  `--context`/`--kubeconfig` flags the checks use; if `auth whoami` is not
+  supported by the kubectl/CLI pair, `user` falls back to `unknown`.
+- If `kubectl auth whoami` fails with Unauthorized/401, the run stops
+  before any check with
+  `kubectl cannot authenticate to <server> (check --kubeconfig/--context;
+  your default KUBECONFIG may point at another cluster)` and exit code 1,
+  instead of running checks against an expired or wrong session.
+- The header never contains tokens, certificates or kubeconfig content —
+  only the server URL, context name and whoami username.
+
+In automation, always pin the target explicitly:
+
+```shell
+validate.py status --kubeconfig "$LAB_KUBECONFIG" --context "$LAB_CONTEXT" -n openshell
+```
+
+A default `KUBECONFIG` pointing at another cluster (for example an expired
+lab token from a previous session) otherwise absorbs the calls silently as
+401s — that is what the header and `--kubeconfig` exist to prevent.
 
 ## Subcommands
 
