@@ -128,8 +128,12 @@ wrapper_env=(
     "KC_ADMIN_REALM=${KEYCLOAK_ADMIN_REALM:-master}"
 )
 if [ -n "$kc_cacert" ]; then wrapper_env+=("KC_CACERT=$kc_cacert"); fi
-lib::run "${wrapper_env[@]}" bash "$REPO_DIR/keycloak/configure-openshell-clients.sh"
+(cd -- "$work_ns" && lib::run "${wrapper_env[@]}" bash "$REPO_DIR/keycloak/configure-openshell-clients.sh")
 
+if [ "${DRY_RUN:-0}" != 1 ]; then
+    [ -s "$work_ns/secrets/dashboard-client-secret.txt" ] ||
+        lib::die "expected $work_ns/secrets/dashboard-client-secret.txt after the Keycloak step, but it is missing or empty"
+fi
 lib::info "Dashboard client secret: $work_ns/secrets/dashboard-client-secret.txt (never echoed)."
 
 # --- manual step: users and groups --------------------------------------------

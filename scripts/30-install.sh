@@ -60,7 +60,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 lib::load_env
-lib::require_vars NAMESPACE KEYCLOAK_URL KEYCLOAK_REALM
+lib::require_vars NAMESPACE APPS_DOMAIN KEYCLOAK_URL KEYCLOAK_REALM
 
 config="$(lib::env_path "${WORK_DIR:?WORK_DIR empty}/$NAMESPACE/config.json")"
 if [ ! -f "$config" ]; then
@@ -89,8 +89,8 @@ fi
 lib::run oc label namespace "$NAMESPACE" openshell.ai/installer=odh-dashboard --overwrite
 
 # --- network manifests, placeholders filled from cluster.env ---------------------
-tmp_ef="$(mktemp "${TMPDIR:-/tmp}/egressfirewall.$$.yaml")"
-tmp_np="$(mktemp "${TMPDIR:-/tmp}/networkpolicy.$$.yaml")"
+tmp_ef="$(mktemp "${TMPDIR:-/tmp}/egressfirewall.XXXXXX")"
+tmp_np="$(mktemp "${TMPDIR:-/tmp}/networkpolicy.XXXXXX")"
 trap 'rm -f "$tmp_ef" "$tmp_np"' EXIT
 
 maas_host="$(lib::host_of "${MAAS_URL:-}")"
@@ -124,7 +124,7 @@ install_cmd=("$PYTHON_BIN" "$REPO_DIR/installer/install.py" --config "$config" -
 if [ "$ADOPT" = 1 ]; then install_cmd+=(--adopt-existing); fi
 
 lib::info "Step 1/3: --check (offline chart render, no cluster access)"
-lib::run "${install_cmd[@]}" --check
+lib::run "${install_cmd[@]}" --check --apps-domain "$APPS_DOMAIN"
 
 lib::info "Step 2/3: --preflight (read-only cluster checks)"
 lib::run "${install_cmd[@]}" --preflight
@@ -133,4 +133,4 @@ lib::info "Step 3/3: install"
 lib::run "${install_cmd[@]}"
 
 lib::info "Install finished. The installer printed the gateway and dashboard URLs."
-lib::info "Next: bash scripts/40-maas-provider.sh (optional) or bash scripts/50-validate.sh"
+lib::info "Next: bash scripts/35-cli-login.sh (browser sign-in), then 40-maas-provider.sh (optional) and 50-validate.sh"

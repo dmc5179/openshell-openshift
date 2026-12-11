@@ -36,7 +36,7 @@ temporary sandbox; needs --yes or an interactive confirmation).
 
 Inputs : cluster.env; oc logged in; python3 + PyYAML (or uv); kubectl.
 Changes: none by default; with --smoke a throwaway sandbox named
-         validate-<namespace> is created and deleted.
+         validate-smoke is created and deleted.
 Manual : CLI login is a per-user browser step (printed after the run):
          openshell gateway login  — waits ~120 s for the callback; use a
          private window if another Keycloak session is open; export
@@ -78,16 +78,17 @@ fi
 
 lib::target_banner
 lib::info "Running validate.py status (read-only) ..."
-status_args=(status --namespace "$NAMESPACE" --expect-additional-ca --log-lines 1000)
+cli_args=(--openshell-bin "${OPENSHELL_CLI:-openshell}")
+status_args=(status --namespace "$NAMESPACE" "${cli_args[@]}" --expect-additional-ca --log-lines 1000)
 if [ -n "${RUNTIME_CLASS:-}" ]; then
     status_args+=(--expect-runtime-class "$RUNTIME_CLASS")
 fi
 run_py "${status_args[@]}"
 
 if [ "$SMOKE" = 1 ]; then
-    lib::info "--smoke: running validate.py lifecycle (creates and deletes sandbox validate-$NAMESPACE)"
+    lib::info "--smoke: running validate.py lifecycle (creates and deletes sandbox validate-smoke)"
     lib::confirm_change
-    run_py lifecycle --namespace "$NAMESPACE" --yes --sandbox-name "validate-$NAMESPACE" --timeout 300
+    run_py lifecycle --namespace "$NAMESPACE" "${cli_args[@]}" --yes --sandbox-name validate-smoke --timeout 300
 fi
 
 echo

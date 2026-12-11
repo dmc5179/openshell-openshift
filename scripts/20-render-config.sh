@@ -73,6 +73,11 @@ src_config="$REPO_DIR/config/${IMAGE_SET}.json"
 copy_secret() {
     local name="$1" src="$2" dst="$3"
     if [ -n "$src" ] && [ -f "$src" ] && [ -s "$src" ]; then
+        if [ -e "$dst" ] && [ "$src" -ef "$dst" ]; then
+            chmod 600 "$dst"
+            lib::info "secret $name: already in place ($dst)"
+            return 0
+        fi
         cp -- "$src" "$dst"
         chmod 600 "$dst"
         lib::info "secret $name: copied from $src"

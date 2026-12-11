@@ -73,7 +73,7 @@ if have kcadm.sh; then
 elif [ -n "${KCADM:-}" ] && [ -x "${KCADM:-}" ]; then
     ok "kcadm at KCADM=$KCADM"
 else
-    bad "kcadm.sh not found (needed by 10-keycloak.sh); install the RHBK admin CLI or set KCADM"
+    lib::warn "WARN: kcadm.sh not found — only needed if you run 10-keycloak.sh yourself (install the RHBK admin CLI or set KCADM)"
 fi
 
 if [ -n "${OPENSHELL_CLI:-}" ] && [ -x "${OPENSHELL_CLI:-}" ]; then
@@ -93,14 +93,14 @@ if [ -n "${server:-}" ]; then
 fi
 
 csv_names="$(oc get csv -A -o jsonpath='{range .items[*]}{.metadata.name}={.status.phase}{"\n"}{end}' 2>/dev/null || true)"
-if printf '%s\n' "$csv_names" | grep -q '^agent-sandbox-operator.*=Succeeded'; then
+if grep -q '^agent-sandbox-operator.*=Succeeded' <<<"$csv_names"; then
     ok "Red Hat build of Agent Sandbox CSV is Succeeded"
 else
     bad "no Succeeded agent-sandbox-operator CSV (Red Hat build of Agent Sandbox; see PREREQUISITES.md)"
 fi
 
 crd_versions="$(oc get crd sandboxes.agents.x-k8s.io -o jsonpath='{range .spec.versions[*]}{.name}{" "}{end}' 2>/dev/null || true)"
-if printf '%s\n' "$crd_versions" | grep -qw v1beta1; then
+if grep -qw v1beta1 <<<"$crd_versions"; then
     ok "CRD sandboxes.agents.x-k8s.io serves v1beta1"
 else
     bad "CRD sandboxes.agents.x-k8s.io missing or does not serve v1beta1 (got: ${crd_versions:-none})"
@@ -108,7 +108,7 @@ fi
 
 # --- Kata (only when RUNTIME_CLASS is set) ----------------------------------
 if [ -n "${RUNTIME_CLASS:-}" ]; then
-    if printf '%s\n' "$csv_names" | grep -q '^sandboxed-containers-operator.*=Succeeded'; then
+    if grep -q '^sandboxed-containers-operator.*=Succeeded' <<<"$csv_names"; then
         ok "OpenShift sandboxed containers CSV is Succeeded"
     else
         bad "RUNTIME_CLASS=$RUNTIME_CLASS but no Succeeded sandboxed-containers-operator CSV"
@@ -152,11 +152,11 @@ fi
 
 # --- MaaS (optional block) ---------------------------------------------------
 if [ -n "${MAAS_URL:-}" ]; then
-    code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "${MAAS_URL%/}/v1/models" 2>/dev/null || echo 000)"
-    if [ "$code" != "000" ]; then
+    code="$(curl "${curl_opts[@]}" -o /dev/null -w "%{http_code}" "${MAAS_URL%/}/v1/models" 2>/dev/null || true)"
+    if [ -n "$code" ] && [ "$code" != "000" ]; then
         ok "MaaS URL reachable (HTTP $code; 401/403 is fine without a key)"
     else
-        bad "MaaS URL not reachable: $MAAS_URL"
+        bad "MaaS URL not reachable: $MAAS_URL (check URL, OIDC_CA_FILE for a private CA, and network)"
     fi
 else
     ok "MAAS_URL empty -> model provider skipped"

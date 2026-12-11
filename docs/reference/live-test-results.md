@@ -208,3 +208,15 @@ applicable to the shared lab cluster; nothing here depends on it.
 - Never pin chart 0.1.10 / 0.1.10-rhaiv.*: egress broker panic on RHCOS 9 kernels, fixed in
   0.1.11 (observed in our testing, OpenShift 4.22, 2026-12). Our pins (0.1.7 interim, 0.1.3 RHOAI 3.6) are unaffected.
 
+
+## Scripted deploy, end to end (2026-12-11)
+
+The numbered scripts were run against a fresh namespace on the OpenShift 4.22 test cluster: `00-check-prereqs`,
+`10-keycloak` (against a new, disposable realm), `20-render-config`, `30-install`, `35-cli-login` (browser sign-in as an
+openshell-admins member), `40-maas-provider`, `50-validate --smoke`, then `90-teardown`. Every check passed: the gateway
+and dashboard became ready, the MaaS provider registered, and the smoke sandbox went through create → Ready → SCC
+`restricted-v2` → workspace PVC Bound → delete. After teardown, `validate.py leftovers` reported every item absent, and
+the other OpenShell installation on the same cluster was unchanged. The run found and fixed eight script defects
+(pipefail-sensitive checks, a CA-less MaaS probe, the Keycloak secret written to the wrong directory, a self-copy of
+the client secret, an invalid `mktemp` template, a missing gateway mTLS CA step, a sandbox name over 19 characters, and
+the CLI path not passed to `validate.py`).

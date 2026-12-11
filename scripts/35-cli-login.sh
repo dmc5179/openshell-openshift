@@ -77,9 +77,19 @@ if [ -n "${OIDC_CA_FILE:-}" ]; then
     [ -r "$ca" ] || { lib::action_required "Ingress CA file not found: $ca" \
         "Export it (see OIDC_CA_FILE in cluster.env) and re-run."; exit 1; }
     if [ -n "$system_bundle" ]; then cat "$system_bundle" "$ca" > "$bundle.tmp"; else cat "$ca" > "$bundle.tmp"; fi
-    mv "$bundle.tmp" "$bundle"
+    mv -f "$bundle.tmp" "$bundle"
     export SSL_CERT_FILE="$bundle"
 fi
+
+# The gateway route is TLS passthrough with the gateway's own CA: the CLI needs
+# that CA certificate (public, key ca.crt only) in its gateway config dir
+# before `gateway add`, exactly as the installer's printed instructions do.
+mtls_dir="${XDG_CONFIG_HOME:-$HOME/.config}/openshell/gateways/$NAMESPACE/mtls"
+mkdir -p "$mtls_dir"
+oc -n "$NAMESPACE" get secret openshell-client-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$mtls_dir/ca.crt.tmp" ||
+    lib::die "could not read ca.crt from secret openshell-client-tls in $NAMESPACE"
+[ -s "$mtls_dir/ca.crt.tmp" ] || lib::die "secret openshell-client-tls in $NAMESPACE has no ca.crt"
+mv -f "$mtls_dir/ca.crt.tmp" "$mtls_dir/ca.crt"
 
 lib::info "Gateway       : $gateway_url"
 lib::info "OIDC issuer   : $issuer"
@@ -110,7 +120,13 @@ else
         --oidc-client-id "$cli_client" --oidc-audience "$audience" "$gateway_url"
 fi
 
-"$CLI" -g "$NAMESPACE" status || true
+status_out="$("$CLI" -g "$NAMESPACE" status 2>&1 || true)"
+printf "%s\n" "$status_out"
+if ! grep -q "Connected" <<<"$status_out"; then
+    lib::action_required "The CLI is not connected to gateway $NAMESPACE (sign-in timed out or failed)." \
+        "Re-run: bash scripts/35-cli-login.sh --print-url   (have the password ready; ~120 s limit)"
+    exit 1
+fi
 if [ -n "${SSL_CERT_FILE:-}" ]; then
     lib::info "In new shells, before CLI commands: export SSL_CERT_FILE=$SSL_CERT_FILE"
 fi

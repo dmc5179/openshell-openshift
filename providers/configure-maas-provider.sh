@@ -242,7 +242,7 @@ unset OPENAI_API_KEY
 
 log "Provider ${PROVIDER_NAME} (${PROFILE_ID}) is registered with the gateway."
 log "Attach it at sandbox create with --provider ${PROVIDER_NAME} and pass"
-log "--env OPENAI_BASE_URL=https://${MAAS_HOST}/v1 (inference-routing-rhoai.md:106-118)."
+log "--env OPENAI_BASE_URL=https://${MAAS_HOST}/v1 (see the agent-ops guide guides/inference-routing-rhoai.md)."
 log "Validation: from inside the sandbox run a minimal chat completion for"
 log "model ${MAAS_MODEL}; the sandbox sees only a revisioned placeholder in its"
 log "OPENAI_API_KEY (openshell:resolve:env:v<N>_...) — send that value verbatim as the"

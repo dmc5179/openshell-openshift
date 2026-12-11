@@ -69,7 +69,8 @@ bash scripts/35-cli-login.sh
 ```
 
 > **You do this:** a browser opens at the Keycloak sign-in page. Sign in as a member of openshell-admins, because step 5
-> needs an admin. You have about **2 minutes**.
+> needs an admin. You have about **2 minutes**, so have the user name and password ready before you start the script.
+> If it times out, the script says so; just run it again.
 > - If the browser silently signs you in as someone else (another Keycloak session), run
 >   `bash scripts/35-cli-login.sh --print-url` and open the printed URL in a private window.
 > - In a new shell, export the `SSL_CERT_FILE` the script printed before using the CLI.
