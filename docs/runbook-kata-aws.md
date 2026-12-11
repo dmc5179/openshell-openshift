@@ -255,17 +255,33 @@ oc get runtimeclass openshell-kata -o jsonpath='{.metadata.labels.openshell\.ai/
 
 ### Cleanup (order matters)
 
-1. **KataConfig first** — `oc delete kataconfig example-kataconfig`; **this reboots the node again** (10-60+ min per the
-   OSC 1.13 bare-metal doc, §4.1 and §6.2 "Delete the KataConfig custom resource"; warning in `runbook-connected.md` §1.3) and removes the operator's `kata` RuntimeClass
-   and the node's kata payload. Never delete it while sandboxes run on the node.
-2. **OSC operator** — delete the Subscription, CSV `sandboxed-containers-operator.v1.13.1`, OperatorGroup and namespace
-   `openshift-sandboxed-containers-operator`; OLM leaves the CRDs — remove the
-   `kataconfigurations.kataconfiguration.openshift.io` CRDs last, after confirming nothing references them.
-3. **RuntimeClasses** — `oc delete runtimeclass openshell-kata` (yours; the operator's `kata` class went with step 1) and
-   remove the gateway values overlay so new sandboxes revert to runc.
-4. **MachineSet last** — `oc delete machineset <infra-id>-kata-<az> -n openshift-machine-api`; deletes the Machine, the EC2
-   instance and its volume, and stops the billing. Confirm `oc get machineset,mcp` shows only the
-   original sets and pools, and `oc get runtimeclass` is back to its pre-test state.
+Tested order (our test, OpenShift 4.22, OSC 1.13.1): remove the node first, so deleting the KataConfig reboots nothing.
+Use fully qualified resource names (`machinesets.machine.openshift.io`) if ACM is installed, because it shadows the short names.
+
+1. **Turn off the eligibility check** — `oc patch kataconfig example-kataconfig --type merge -p
+   '{"spec":{"checkNodeEligibility":false}}'`. With `checkNodeEligibility: true` and no node left carrying
+   `feature.node.kubernetes.io/runtime.kata=true`, the operator fails every reconcile with "no Nodes with required
+   labels found. Is NFD running?" before it reaches the deletion path, and the KataConfig stays on its finalizer
+   indefinitely. In our test, patching it after the fact released the finalizer in about 25 s.
+2. **MachineSet** — `oc delete machinesets.machine.openshift.io <infra-id>-kata-<az> -n openshift-machine-api`. This
+   deletes the Machine, the EC2 instance and its root volume, and stops the billing. The `kata-oc` pool drops to 0
+   machines; the worker and master pools don't change.
+3. **KataConfig** — `oc delete kataconfig example-kataconfig`. With no node in the pool there is nothing to reboot. The
+   operator removes MCP `kata-oc`, MC `50-enable-sandboxed-containers-extension` and the `kata` RuntimeClass.
+4. **Leftover MachineConfigs** — the operator leaves the unowned `97-kata-oc-generated-kubelet` and
+   `98-kata-oc-generated-kubelet`. Check with `oc get mc -l machineconfiguration.openshift.io/role=kata-oc`, then delete
+   them by name. No pool selects them any more, so no node changes.
+5. **RuntimeClass** — `oc delete runtimeclass openshell-kata`, and remove the gateway values overlay so new sandboxes
+   revert to runc.
+6. **OSC operator** — delete the Subscription, CSV `sandboxed-containers-operator.v1.13.1`, OperatorGroup and namespace
+   `openshift-sandboxed-containers-operator`. OLM leaves the CRDs (`kataconfigs.kataconfiguration.openshift.io`,
+   `peerpods.confidentialcontainers.org`); delete them last, after checking that each has no remaining CRs.
+7. **Check** — `oc get machinesets.machine.openshift.io,mcp` shows only the original sets and pools, `oc get runtimeclass`
+   is back to its pre-test state, and the worker pool's rendered config name hasn't changed.
+
+The documented order (KataConfig first, then the operator, then the node) also works. Deleting the KataConfig while the
+node exists reboots it once more (10-60+ min per the OSC 1.13 bare-metal doc, §6.2 "Delete the KataConfig custom
+resource"; warning in `runbook-connected.md` §1.3). Never delete the KataConfig while sandboxes run on the node.
 
 ## Live test results
 
@@ -292,3 +308,8 @@ Notes:
   `runtimeClassName` and node placement, the process view and the DMI check instead.
 - **Not measured:** cold-start and memory compared with runc. Agent Sandbox with `kata` on AWS is outside the
   documented support matrix (§1); treat these results as a test-environment observation.
+- **After a node or cluster power cycle**, OpenShell 0.1.7 sandboxes don't come back on their own: the pod is gone
+  and the Sandbox CR shows `Suspended=True (PodTerminated)`. Run `openshell sandbox list`, then `openshell sandbox start
+  <name>` (phase Stopped) or `openshell sandbox resume <name>` (phase Suspended). Both are a cold restart on the same
+  workspace PVC with the same policy; no memory state is restored. In our test the sandbox was Ready about 8 s after
+  `start`, with its workspace files and egress policy intact.
