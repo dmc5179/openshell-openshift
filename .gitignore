@@ -1,5 +1,7 @@
 out/
 secrets/
+work/
+cluster.env
 *.tgz
 *.tar
 tests/results/*.log

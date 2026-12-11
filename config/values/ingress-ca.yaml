@@ -1,7 +1,7 @@
 ---
 # Gateway values overlay: make sandbox supervisors trust the cluster's
 # OpenShift ingress CA when they call MaaS and other HTTPS destinations
-# (option a, FINDINGS.md section 12a).
+# (option a, observed in our testing (OpenShift 4.22, 2026-12)).
 #
 # The only key here is supervisor.network.additionalCaConfigMapName - the one
 # supervisor key the installer's gateway allowlist accepts (installer/install.py
@@ -13,15 +13,15 @@
 #
 # What it does: the named ConfigMap must carry a ca.crt key; the gateway driver
 # copies it into an immutable openshell-additional-ca-<hash> ConfigMap and the
-# supervisor adds it to its destination trust store (FINDINGS.md 11b, proven
-# live on chart 0.1.11 against the kube API). Populate the ConfigMap with
+# supervisor adds it to its destination trust store (observed live on
+# chart 0.1.11 against the kube API, OpenShift 4.22, 2026-12). Populate the ConfigMap with
 # config/ingress-ca-configmap.sh from openshift-config-managed/
 # default-ingress-cert. Certificates only, no secrets.
 #
 # Sandboxes pick the CA up only at creation time: recreate existing sandboxes
-# after the CA bundle changes (FINDINGS.md 11b). A destination whose host
+# after the CA bundle changes (observed in our testing (OpenShift 4.22, 2026-12)). A destination whose host
 # resolves to a private IP also needs that endpoint in the gateway's
-# allowed_ips, or the SSRF guard drops the connection (FINDINGS.md 11b).
+# allowed_ips, or the SSRF guard drops the connection (observed in our testing (OpenShift 4.22, 2026-12)).
 #
 # Enable by adding this file's relative path to gateway.values_files in the
 # private installer config copy (repo/config/README.md; the checked-in configs

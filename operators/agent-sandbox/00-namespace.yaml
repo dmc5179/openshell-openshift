@@ -1,9 +1,9 @@
 ---
 # Namespace for the Red Hat build of Agent Sandbox operator.
-# Docs: docs-osc113-agent-sandbox.txt:485 ("The Operator deploys the sandbox
-# controller, the sandbox router, and the extension custom resource definitions
-# (CRDs) in the agent-sandbox-system namespace") and :503 (Installed Namespace:
-# agent-sandbox-system).
+# Docs: Red Hat build of Agent Sandbox (OSC 1.13 docs): "The Operator deploys
+# the sandbox controller, the sandbox router, and the extension custom
+# resource definitions (CRDs) in the agent-sandbox-system namespace"; the
+# Installed Namespace is agent-sandbox-system.
 apiVersion: v1
 kind: Namespace
 metadata:

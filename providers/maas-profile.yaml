@@ -7,9 +7,11 @@
 # OpenShell ships no MaaS profile: the examples in upstream and ODH fork
 # providers/ (openai.yaml, nvidia.yaml, ...) bind to other vendors, so MaaS
 # gets a custom profile of its own. Copy of the pattern validated against
-# chart/runtime 0.1.7 by agent-ops (src/agent-ops/examples/rhoai/
-# openai-compatible.yaml) and its guide (src/agent-ops/guides/
-# inference-routing-rhoai.md:58-86); field semantics from
+# chart/runtime 0.1.7 by agent-ops
+# (https://github.com/opendatahub-io/agent-ops/blob/main/examples/rhoai/openai-compatible.yaml)
+# and its guide
+# (https://github.com/opendatahub-io/agent-ops/blob/main/guides/inference-routing-rhoai.md);
+# field semantics from
 # docs/how-it-works/providers/profiles.mdx in the upstream tree.
 #
 # Import flow (see configure-maas-provider.sh in this directory, which
@@ -34,8 +36,8 @@ inference_capable: true
 
 credentials:
   # MaaS API keys carry the sk-oai- prefix, are subscription-bound, and are
-  # sent as a bearer token on the authorization header (RHOAI 3.5 MaaS docs:
-  # docs-maas-govern-llm-access.txt:1359-1361, 3477-3499).
+  # sent as a bearer token on the authorization header (Red Hat OpenShift AI 3.5
+  # *Govern LLM access with Models-as-a-Service*).
   - name: api_key
     description: MaaS API key (sk-oai-...), subscription-bound
     # The workload client reads this env var. Inside the sandbox it holds only
@@ -70,11 +72,11 @@ endpoints:
     # Body-based routing is the recommended MaaS mode: standard
     # /v1/chat/completions (and /v1/completions) with the model name in the
     # request body; both modes apply the same subscription and rate-limit
-    # policies (docs-maas-govern-llm-access.txt:1351-1359, 165-166).
+    # policies (RHOAI 3.5 MaaS docs).
     # GET /v1/models lists the models the caller's subscription covers
-    # (docs-maas-govern-llm-access.txt:3119-3122).
+    # (RHOAI 3.5 MaaS docs).
     # Legacy per-model path routing (/llm/<model-name>/v1/...) is not allowed
-    # here; use body-based routing (docs-maas-govern-llm-access.txt:1356-1358).
+    # here; use body-based routing (RHOAI 3.5 MaaS docs).
     rules:
       - allow:
           method: GET
@@ -103,4 +105,4 @@ binaries:
 # Kubernetes resource name; discover it with GET /v1/models from inside the
 # sandbox (inference-routing-rhoai.md:130-154). Placeholder for this repo:
 # MAAS_MODEL=<served-model-id>, supplied to configure-maas-provider.sh and to
-# the O13 validation calls.
+# the sandbox validation calls.

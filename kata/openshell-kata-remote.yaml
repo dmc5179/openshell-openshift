@@ -1,44 +1,45 @@
 ---
 # Our own Kata peer-pods RuntimeClass for OpenShell sandboxes - CLOUD (AWS).
 #
-# Why our own class (option 2b, repo/kata/README.md Q2): `kata-remote` is
+# Why our own class (option 2b, kata/README.md Q2): `kata-remote` is
 # created by the OSC operator when the peer-pods KataConfig is created
-# (docs-osc113-aws-peer-pods.txt:934, verification output at
-# docs-osc113-aws-peer-pods.txt:988-999). Labelling an operator-owned object
-# conflicts with DESIGN.md decision 4, and the object can be recreated when the
+# (OSC 1.13 doc "Deploying OpenShift sandboxed containers on AWS",
+# including the verification output). Labelling an operator-owned object
+# conflicts with docs/reference/design.md decision 4, and the object can be recreated when the
 # operator reinstalls the peer-pods payload via KataConfig delete + re-create
-# (docs-osc113-aws-peer-pods.txt:1419). This class is ours: the approval label
+# (same doc). This class is ours: the approval label
 # is set at creation and is idempotent on re-apply.
 #
 # The label is REQUIRED, not optional: the OpenShell driver's resource admission
 # checks every RuntimeClass in the rendered sandbox pod template - including the
 # gateway default - against openshell.ai/sandbox-attachable="true"
-# (repo/kata/README.md Q1). The -workspace label is NOT needed on a RuntimeClass.
+# (kata/README.md Q1). The -workspace label is NOT needed on a RuntimeClass.
 #
-# Apply after the peer-pods KataConfig install completes (repo/kata/README.md
+# Apply after the peer-pods KataConfig install completes (kata/README.md
 # step 2), AFTER copying overhead/scheduling from the operator-created class:
 #   oc get runtimeclass kata-remote -o yaml
 # The OSC 1.13 AWS docs do not publish default overhead values for kata-remote,
 # so they are intentionally not hardcoded here. Overhead is editable by admins
-# (docs-osc113-bare-metal.txt:1052-1107 shows the mechanism for kata).
+# (the OSC 1.13 bare-metal doc shows the mechanism for kata).
 #
 # Prerequisites: peer-pods-cm, ports 15150/9000, credentials, then
-# repo/operators/sandboxed-containers/11-kataconfig-peerpods.yaml
-# (repo/operators/README.md).
-# Gateway overlay: repo/config/values/kata-remote.yaml.
+# operators/sandboxed-containers/11-kataconfig-peerpods.yaml
+# (operators/README.md).
+# Gateway overlay: config/values/kata-remote.yaml.
 # Validation status: `kata` is the agent-ops-validated class; kata-remote is
-# untested (src/agent-ops/guides/openshell-with-osc.md:196-201) - see
-# repo/kata/README.md Q5 before production use.
+# untested (agent-ops guide:
+# https://github.com/opendatahub-io/agent-ops/blob/main/guides/openshell-with-osc.md)
+# - see kata/README.md Q5 before production use.
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass
 metadata:
   name: openshell-kata-remote
   labels:
     # Resource-admission approval for OpenShell sandboxes (all workspaces;
-    # shared scope, see repo/kata/README.md Q1).
+    # shared scope, see kata/README.md Q1).
     openshell.ai/sandbox-attachable: "true"
 # Same handler as the operator-created `kata-remote` class; the peer-pod VM runs
-# on a remote hypervisor (docs-osc113-agent-sandbox.txt:839-841).
+# on a remote hypervisor (Red Hat build of Agent Sandbox, OSC 1.13 docs).
 handler: kata-remote
 # Copy from the live operator-created class after the KataConfig install
 # (oc get runtimeclass kata-remote -o yaml), then uncomment. Leaving overhead
@@ -49,7 +50,7 @@ handler: kata-remote
 #     memory: "500Mi"
 #     cpu: "500m"
 # Copy scheduling from the live class if the platform team constrained where
-# peer pods run (kataConfigPoolSelector, docs-osc113-aws-peer-pods.txt:951-958).
+# peer pods run (kataConfigPoolSelector, OSC 1.13 AWS peer-pods doc).
 # scheduling:
 #   nodeSelector:
 #     <label_key>: "<label_value>"

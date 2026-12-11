@@ -1,8 +1,9 @@
 # Design: OpenShell on OpenShift with Red Hat Agent Sandbox and Kata
 
-Status: O3 draft, 2026-12-07. Not a git repository yet (created only on Dan's go, task O18).
-Research behind this design: `../O1-report.md` (agent-ops, Agent Sandbox API check) and
-`../O2-report.md` (opendatahub-io/openshell `deploy/rhoai` installer).
+Status: working draft, 2026-12-07.
+Research behind this design: [opendatahub-io/agent-ops](https://github.com/opendatahub-io/agent-ops)
+(the Agent Sandbox API check) and the [opendatahub-io/openshell](https://github.com/opendatahub-io/openshell)
+`deploy/rhoai` installer.
 
 ## Goal and scope
 
@@ -29,33 +30,33 @@ Kagenti, GPU runtimes.
 | Item | Interim (now) | Target (RHOAI 3.6 GA) |
 |---|---|---|
 | OpenShift | 4.22 (4.19+ needed for Landlock) | 4.22 |
-| OSC | 1.13.x (channel resolved in O6) | same |
+| OSC | 1.13.x (channel verified against the v4.22 catalog) | same |
 | Agent Sandbox | 0.9.0, `preview-0.9` | same or newer |
 | Gateway chart | 0.1.7 | 0.1.3 (per RHOAI 3.6 config example) |
 | Console chart | 0.1.5 | 0.1.5 |
-| OpenShell images | ODH `v0.1.7-rhaiv.0`, pinned by digest (O5) | RHOAI 3.6 digests from `rhods-operator.3.6.0` CSV |
+| OpenShell images | ODH `v0.1.7-rhaiv.0`, pinned by digest | RHOAI 3.6 digests from `rhods-operator.3.6.0` CSV |
 
-The interim to target switch (O17) is a reinstall, not an upgrade: the installer supports re-runs only
+The switch from the interim to the target release is a reinstall, not an upgrade: the installer supports re-runs only
 for installations made with the RHOAI 3.6 GA version or later (`deploy/rhoai/README.md:11-12`), and the
 chart version goes down (0.1.7 to 0.1.3).
 
 ## Layout
 
-| Path | Contents | Task |
-|---|---|---|
-| `DESIGN.md` | This file | O3 |
-| `README.md`, `docs/` | Runbook (connected and air-gapped), troubleshooting, FIPS statement | O11, O15 |
-| `installer/` | Vendored `install.py`, `verify.py`, tests, `PROVENANCE.md` (source commit, sha256, local changes) | O4 |
-| `config/` | `interim-odh.json`, `rhoai-3.6.json` (installer configs), values overlays | O5, O7 |
-| `operators/sandboxed-containers/` | Namespace, OperatorGroup, Subscription, KataConfig | O6 |
-| `operators/agent-sandbox/` | Namespace, OperatorGroup, Subscription | O6 |
-| `kata/` | RuntimeClass labelling, `defaultRuntimeClassName` overlay, kata vs kata-remote notes | O7 |
-| `keycloak/` | Realm and client definitions (no secrets), CA notes | O9 |
-| `providers/` | MaaS provider profile and token handling | O10 |
-| `network/` | NetworkPolicies for sandbox namespaces | O12 |
-| `mirror/` | `imageset-config.yaml`, chart mirroring script, IDMS, offline installer-host bundle | O8 |
-| `tests/` | `validate.sh` (extends verify.py), saved results | O13 |
-| `out/` | Build outputs (git-ignored) | — |
+| Path | Contents |
+|---|---|
+| `design.md` | This file |
+| `README.md`, `docs/` | Runbook (connected and air-gapped), troubleshooting, FIPS statement |
+| `installer/` | Vendored `install.py`, `verify.py`, tests, `PROVENANCE.md` (source commit, sha256, local changes) |
+| `config/` | `interim-odh.json`, `rhoai-3.6.json` (installer configs), values overlays |
+| `operators/sandboxed-containers/` | Namespace, OperatorGroup, Subscription, KataConfig |
+| `operators/agent-sandbox/` | Namespace, OperatorGroup, Subscription |
+| `kata/` | RuntimeClass labelling, `defaultRuntimeClassName` overlay, kata vs kata-remote notes |
+| `keycloak/` | Realm and client definitions (no secrets), CA notes |
+| `providers/` | MaaS provider profile and token handling |
+| `network/` | NetworkPolicies for sandbox namespaces |
+| `mirror/` | `imageset-config.yaml`, chart mirroring script, IDMS, offline installer-host bundle |
+| `tests/` | `validate.sh` (extends verify.py), saved results |
+| `out/` | Build outputs (git-ignored) |
 
 ## Decisions
 
@@ -79,14 +80,15 @@ chart version goes down (0.1.7 to 0.1.3).
    Python dependencies, the CLI and the charts are bundled on the connected side.
 9. **No FIPS claim beyond what Red Hat states.** Document what is and isn't FIPS-validated (upstream
    OpenShell disclaims FIPS compliance) and how to check on a FIPS cluster.
-10. **Don't use the shared demo cluster** for installs. Agent Sandbox there belongs to another team,
-    and there's no Kata. Cluster tests (O16) need a separate OpenShift 4.22 cluster and Dan's approval.
+10. **Dedicated test cluster.** Don't install into a cluster shared with other teams: Agent Sandbox
+    may already belong to another team and Kata may not be available there. Cluster tests need a
+    separate OpenShift 4.22 cluster.
 
-## Open questions (owner task)
+## Open questions
 
-- Which sandboxed containers channel delivers 1.13.x on the v4.22 catalog? (O6)
-- Does the generic `openai` provider type work against MaaS, or is `rhoai-openai` needed? (O10)
+- Which sandboxed containers channel delivers 1.13.x on the v4.22 catalog?
+- Does the generic `openai` provider type work against MaaS, or is `rhoai-openai` needed?
 - Do we need the console (dashboard) release? The installer installs it unconditionally
-  (`deploy/rhoai/install.py:1390`). (O5)
-- What does the external `disconnected-readiness-scorer` check? (O8)
+  (`deploy/rhoai/install.py:1390`).
+- What does the external `disconnected-readiness-scorer` check?
 - OpenShell support level in RHOAI 3.6, and whether the charts move to a Red Hat location. (watch)

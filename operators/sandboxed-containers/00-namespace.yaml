@@ -1,11 +1,11 @@
 ---
 # OpenShift sandboxed containers operator namespace.
-# Docs: docs-osc113-bare-metal.txt:480-491 (osc-namespace.yaml, oc create -f).
+# Docs: OSC 1.13, "Deploying OpenShift sandboxed containers on bare-metal servers" (example osc-namespace.yaml, applied with oc create -f).
 apiVersion: v1
 kind: Namespace
 metadata:
   # Operator namespace mandated by the OSC 1.13 bare-metal procedure;
   # the OperatorGroup and Subscription must live in this exact namespace
-  # (docs-osc113-bare-metal.txt:501,520). Do not run workloads here
-  # (docs-osc113-bare-metal.txt:1119: "Do not deploy workloads in an Operator namespace").
+  # (OSC 1.13 bare-metal guide). Do not run workloads here
+  # (OSC 1.13 bare-metal guide: "Do not deploy workloads in an Operator namespace").
   name: openshift-sandboxed-containers-operator

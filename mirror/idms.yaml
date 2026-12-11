@@ -3,14 +3,15 @@
 #
 # Replace MIRROR.EXAMPLE.COM:5000 with the customer's mirror registry host
 # (the same host oc-mirror pushed to). The mirror paths below are the layout
-# oc-mirror v2 actually produces (verified in the dry-run mapping.txt): the
+# oc-mirror v2 actually produces (verified against the oc-mirror dry-run
+# output in `dry-run.txt`): the
 # destination registry keeps the source namespace/repository and drops the
 # source registry host, e.g. quay.io/opendatahub/odh-openshell-gateway lands
 # at mirror.example.com:5000/opendatahub/odh-openshell-gateway.
 #
 # Every entry sets mirrorSourcePolicy: NeverContactSource: after the first
 # successful mirror the cluster must never try the internet for these
-# repositories (DESIGN.md decision 8). All of these sources are only ever
+# repositories (docs/reference/design.md decision 8). All of these sources are only ever
 # referenced by digest in the installer config, so a single ImageDigestMirrorSet
 # is enough - see the itms note at the bottom.
 #
@@ -53,7 +54,7 @@ spec:
       mirrorSourcePolicy: NeverContactSource
 # ImageTagMirrorSet: none needed. IDMS rules rewrite digest references only,
 # which is exactly what this install uses: every image the installer renders is
-# pinned by digest (DESIGN.md decision 3; install.py warns about any rendered
+# pinned by digest (docs/reference/design.md decision 3; install.py warns about any rendered
 # image without a digest), so every pull the cluster makes is covered above.
 # The two tag-pinned references that exist - the console chart's default
 # docker.io/oauth2-proxy/oauth2-proxy:v7.15.2 and the gateway chart's default

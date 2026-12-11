@@ -205,7 +205,7 @@ class StatusTests(ValidateCase):
     def status_router(kc=None, **overrides):
         router = Router()
         # Chart 0.1.7: the gateway is StatefulSet `openshell`, not a Deployment
-        # (live objects: tests/results/live-blockB1/A5-objects.txt:18-19).
+        # (live objects observed in our testing (OpenShift 4.22, 2026-12)).
         router.on(
             route(kubectl("get", "statefulset", validate.GATEWAY_STATEFULSET, kc=kc)),
             (json.dumps(workload_json()), 0),

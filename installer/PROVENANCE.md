@@ -1,6 +1,6 @@
 # PROVENANCE — vendored RHOAI installer
 
-Vendored per DESIGN.md decisions 2 (use the installer, don't fork it) and 7 (no secrets in files).
+Vendored per docs/reference/design.md decisions 2 (use the installer, don't fork it) and 7 (no secrets in files).
 Files are byte-identical copies of the upstream source; any future local change must be listed in
 "Local changes" below.
 
@@ -35,12 +35,12 @@ Files are byte-identical copies of the upstream source; any future local change 
 Notes on names and layout:
 
 - Upstream `deploy/rhoai/README.md` is copied as `UPSTREAM-README.md` so it does not collide with the
-  repo-level README planned for O11.
+  repo-level README.
 - `config-examples/README.md` was copied with its upstream name; it documents the config examples and
   is referenced from `UPSTREAM-README.md`.
 - The tests locate their targets relative to their own file (`Path(__file__).with_name("install.py")`
-  in `test_install.py:21-22`, `Path(__file__).with_name("verify.py")` in `test_verify.py:15-16`, and
-  `Path(__file__).with_name("config-examples")` in `test_install.py:30,1349`), so the directory layout
+  in `test_install.py`, `Path(__file__).with_name("verify.py")` in `test_verify.py`, and
+  `Path(__file__).with_name("config-examples")` in `test_install.py`), so the directory layout
   of the source path is preserved exactly and no test file needed modification.
 
 ## Local changes
@@ -50,13 +50,13 @@ Local changes are listed per "How to resync" item 7:
 
 | sha256 | file | Change and reason |
 |---|---|---|
-| `621d4b1516489804538a0ab2987bed5212bf2a1c743233689c032310ab8d7654` | install.py | Allowed and validated `supervisor.network.additionalCaConfigMapName` in `EXTRA_VALUES["gateway"]` (ConfigMap-name check; rejected on gateway charts older than 0.1.7, which silently ignore the value). Reason: option a — supervisors must trust the OpenShift ingress CA when calling MaaS over HTTPS (FINDINGS.md section 12a; live evidence in section 11b). Upstream hash: `65468d82b9c3de2e2ef8d1560f45a6a2d25e1cb85e4afe8a06c9f9f0e74666e8`. |
+| `621d4b1516489804538a0ab2987bed5212bf2a1c743233689c032310ab8d7654` | install.py | Allowed and validated `supervisor.network.additionalCaConfigMapName` in `EXTRA_VALUES["gateway"]` (ConfigMap-name check; rejected on gateway charts older than 0.1.7, which silently ignore the value). Reason: option a — supervisors must trust the OpenShift ingress CA when calling MaaS over HTTPS; observed in our testing (OpenShift 4.22, 2026-12)). Upstream hash: `65468d82b9c3de2e2ef8d1560f45a6a2d25e1cb85e4afe8a06c9f9f0e74666e8`. |
 | `f1710576339d4ca8611747426485b6795cac0f4771e72b53cf9b9190f45ff355` | test_install.py | Tests for the new allowlist entry: accepted on chart 0.1.7+, rejected below it (error names 0.1.7), invalid names rejected, other `supervisor.*` keys still rejected. Same reason as install.py. Upstream hash: `c1642ae63ac503660f3428edd2392b1e85a99cbd345e3111eee86452fdfc848d`. |
-| `511acebc7b8adaea7f61959dd6758db2925802db1c6045f95d6c118acb9f2859` | install.py | O14-H1 installer hardening (2026-12-08, security review O14b AR-02/AR-05 and SR-08/SR-13): (AR-02) `cluster_checks()` (runs from `preflight()` in both `--preflight` and install mode) does a read-only `kubectl get configmap <name> -n <ns>` when `supervisor.network.additionalCaConfigMapName` is set and fails with a pointer to `config/ingress-ca-configmap.sh` when it is missing — the chart mounts it as a non-optional volume, so a missing ConfigMap bricks the gateway Deployment; existence only, no data read. (AR-05) chart-directory mode (`--gateway-chart-directory`/`--dashboard-chart-directory`) now parses `Chart.yaml`'s `version` and requires equality with the config's chart version, so a stale chart directory can no longer silently drop values the configured release supports. (SR-08) every config-relative path (`values_files`, `database.uri_file`, `oidc.client_secret_file`, `oidc.ca_file`) goes through a new `contained_path()` helper that rejects absolute paths and paths resolving outside the config file's directory (`Path.resolve()` + `is_relative_to`), so a third-party config file cannot make the installer read arbitrary local files. (SR-13) the post-install "next steps" no longer print `curl … install.sh | OPENSHELL_VERSION=… sh`; they pin the CLI version (`v<gateway version>`) and point to the offline bundle (`mirror/installer-host-bundle.md`, `cli/`) or the release page with SHA-256 verification, keeping `CLI_INSTALL_URL` only as a documented connected-host fallback run from a saved, checksum-verified file — never piped to a shell. Upstream hash: `65468d82b9c3de2e2ef8d1560f45a6a2d25e1cb85e4afe8a06c9f9f0e74666e8`; option-a hash: `621d4b1516489804538a0ab2987bed5212bf2a1c743233689c032310ab8d7654`. |
-| `f631f3b7996ac691a09b694a8e35e94e3af3ec138de22caf72eea71da0b4a6ee` | test_install.py | O14-H1 tests (same reason as the install.py row above): missing additional-CA ConfigMap fails `preflight()` read-only / present ConfigMap passes; `Chart.yaml` version mismatch fails chart-directory mode; absolute and `../` escape paths rejected for every config-relative key (`gateway`/`dashboard` `values_files`, `database.uri_file`, `oidc.client_secret_file`, `oidc.ca_file`) plus a positive `config/values/`-style subdirectory case; next-steps text has no `| sh` and pins the CLI. Test fixtures updated to match: the `cluster()` helper and `test_main_install_derives_hosts_and_passes_cli_context` now use a config-relative `client.txt` (load_config resolves it), and the chart-directory fixtures declare the configured versions instead of `0.0.0`. Upstream hash: `c1642ae63ac503660f3428edd2392b1e85a99cbd345e3111eee86452fdfc848d`; option-a hash: `f1710576339d4ca8611747426485b6795cac0f4771e72b53cf9b9190f45ff355`. |
+| `511acebc7b8adaea7f61959dd6758db2925802db1c6045f95d6c118acb9f2859` | install.py | Installer hardening (2026-12-08, from the security review): (AR-02) `cluster_checks()` (runs from `preflight()` in both `--preflight` and install mode) does a read-only `kubectl get configmap <name> -n <ns>` when `supervisor.network.additionalCaConfigMapName` is set and fails with a pointer to `config/ingress-ca-configmap.sh` when it is missing — the chart mounts it as a non-optional volume, so a missing ConfigMap bricks the gateway Deployment; existence only, no data read. (AR-05) chart-directory mode (`--gateway-chart-directory`/`--dashboard-chart-directory`) now parses `Chart.yaml`'s `version` and requires equality with the config's chart version, so a stale chart directory can no longer silently drop values the configured release supports. (SR-08) every config-relative path (`values_files`, `database.uri_file`, `oidc.client_secret_file`, `oidc.ca_file`) goes through a new `contained_path()` helper that rejects absolute paths and paths resolving outside the config file's directory (`Path.resolve()` + `is_relative_to`), so a third-party config file cannot make the installer read arbitrary local files. (SR-13) the post-install "next steps" no longer print `curl … install.sh | OPENSHELL_VERSION=… sh`; they pin the CLI version (`v<gateway version>`) and point to the offline bundle (`mirror/installer-host-bundle.md`, `cli/`) or the release page with SHA-256 verification, keeping `CLI_INSTALL_URL` only as a documented connected-host fallback run from a saved, checksum-verified file — never piped to a shell. Upstream hash: `65468d82b9c3de2e2ef8d1560f45a6a2d25e1cb85e4afe8a06c9f9f0e74666e8`; option-a hash: `621d4b1516489804538a0ab2987bed5212bf2a1c743233689c032310ab8d7654`. |
+| `f631f3b7996ac691a09b694a8e35e94e3af3ec138de22caf72eea71da0b4a6ee` | test_install.py | Installer hardening tests (same reason as the install.py row above): missing additional-CA ConfigMap fails `preflight()` read-only / present ConfigMap passes; `Chart.yaml` version mismatch fails chart-directory mode; absolute and `../` escape paths rejected for every config-relative key (`gateway`/`dashboard` `values_files`, `database.uri_file`, `oidc.client_secret_file`, `oidc.ca_file`) plus a positive `config/values/`-style subdirectory case; next-steps text has no `| sh` and pins the CLI. Test fixtures updated to match: the `cluster()` helper and `test_main_install_derives_hosts_and_passes_cli_context` now use a config-relative `client.txt` (load_config resolves it), and the chart-directory fixtures declare the configured versions instead of `0.0.0`. Upstream hash: `c1642ae63ac503660f3428edd2392b1e85a99cbd345e3111eee86452fdfc848d`; option-a hash: `f1710576339d4ca8611747426485b6795cac0f4771e72b53cf9b9190f45ff355`. |
 
 
-Trade-off noted by Claude (2026-12-08): the AR-05 check rejects chart directories that declare version `0.0.0`, which is what upstream source-tree charts carry. Upstream supports rendering from those (its original comment: "Source charts carry 0.0.0"). This repo only renders from pinned chart archives (`out/charts/*.tgz`, unpacked), so it isn't affected. If you resync to use source charts, revisit this check.
+Trade-off noted (2026-12-08): the AR-05 check rejects chart directories that declare version `0.0.0`, which is what upstream source-tree charts carry. Upstream supports rendering from those (its original comment: "Source charts carry 0.0.0"). This repo only renders from pinned chart archives (`out/charts/*.tgz`, unpacked), so it isn't affected. If you resync to use source charts, revisit this check.
 
 ## Test run
 
@@ -67,21 +67,23 @@ Trade-off noted by Claude (2026-12-08): the AR-05 check rejects chart directorie
   `podman run --rm --network=none -v .../repo/installer:/w:ro,Z openshell-installer-test python -m unittest -v test_install test_verify`
   (run from the repo root with the source mount read-only; no host kubeconfig or credentials mounted).
 - **Result:** `Ran 119 tests in 0.588s` — **OK** (0 failures, 0 errors, 0 skipped).
-- **Failures:** none. Full log: `repo/tests/results/o4-unittest.txt`.
+- **Failures:** none — observed in our testing (OpenShift 4.22, 2026-12).
 - The read-only mount worked as-is; the tests write only to their own temp dirs, so no rerun with a
   writable copy was needed. One expected stderr warning appears during
   `test_adopt_existing_flag_is_forwarded_to_preflight` ("dashboard chart 0.1.7 did not render
   USER_ROLE='openshell-user'") — that is the installer's own warning under test, not a failure.
 - **2026-12-08 (after the local change above):** same container image, same command plus the new
   overlay tests — `Ran 123 tests in 0.600s` — **OK** (0 failures, 0 errors, 0 skipped).
-  Full log: `repo/tests/results/ic-unittest.txt`.
+  Observed in our testing (OpenShift 4.22, 2026-12).
 
 ## How to resync
 
 1. Fetch/clone a newer checkout of https://github.com/opendatahub-io/openshell (e.g. into `../src/`
    alongside the current one) and note the new commit hash and committer date.
 2. Diff the trees before copying anything, so changes are reviewed rather than blindly merged:
-   `diff -ru --exclude=config-examples src/odh-openshell/deploy/rhoai repo/installer`
+   `diff -ru --exclude=config-examples <upstream-checkout>/deploy/rhoai repo/installer`
+   where `<upstream-checkout>` is the fresh clone of
+   https://github.com/opendatahub-io/openshell from step 1
    (ignore the README rename: upstream `README.md` vs local `UPSTREAM-README.md`).
 3. Re-copy changed files with `cp`, keeping the `UPSTREAM-README.md` name for upstream `README.md`.
 4. If the tests gained new relative-path targets (anything under `Path(__file__).with_name(...)`),

@@ -1,6 +1,6 @@
 # WHAT-IT-DOES — vendored `install.py` (OpenShell RHOAI installer)
 
-Input for the security review (O14). Source: `installer/install.py`, upstream commit
+Written as input for the security review. Source: `installer/install.py`, upstream commit
 `c1f9051ee4cd026dde789db72a2da843db7f58f9` (see `PROVENANCE.md`). Line numbers refer to
 `installer/install.py` as vendored here.
 
@@ -93,7 +93,7 @@ Not contacted by the installer: the OIDC issuer (used at runtime by the dashboar
 from config `install.py:571-578`, `install.py:601-615`), image registries (pulls happen on cluster
 nodes), and the CLI install URL above.
 
-## Security-relevant behaviours (pointers for O14)
+## Security-relevant behaviours
 
 - Secrets are created via stdin to kubectl and stdin is never logged (`install.py:767-774`);
   umask is tightened to 0o077 (`install.py:1515`); diagnostics avoid echoing file contents that may

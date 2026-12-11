@@ -1,39 +1,38 @@
 ---
 # Subscription for the OpenShift sandboxed containers operator from redhat-operators.
-# Channel/CSV pin comes from repo/operators/catalog-channels.txt (O6 step 1):
+# Channel/CSV pin comes from operators/catalog-channels.txt:
 # default channel `stable`, head sandboxed-containers-operator.v1.13.1.
-# Docs: docs-osc113-bare-metal.txt:514-533 (osc-subscription.yaml);
+# Docs: OSC 1.13, "Deploying OpenShift sandboxed containers on bare-metal servers" (example osc-subscription.yaml);
 # the same channel/startingCSV is used in the AWS peer-pods guide
-# (docs-osc113-aws-peer-pods.txt:675-687).
+# (OSC 1.13 AWS guide).
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
 metadata:
   name: sandboxed-containers-operator
-  # Same namespace as the OperatorGroup (docs-osc113-bare-metal.txt:520).
+  # Same namespace as the OperatorGroup (OSC 1.13 bare-metal guide).
   namespace: openshift-sandboxed-containers-operator
 spec:
   # Default channel of the v4.22 redhat-operators catalog for this package
   # (catalog-channels.txt); it delivers OSC 1.13.x.
   channel: stable
-  # DESIGN.md decision 4 + 6 (day-0 pin): Manual so node-rebooting KataConfig
+  # docs/reference/design.md decision 4 + 6 (day-0 pin): Manual so node-rebooting KataConfig
   # rollouts never start unattended. The 1.13 AWS guide itself recommends Manual
-  # approval (docs-osc113-aws-peer-pods.txt:699,709).
+  # approval (OSC 1.13 AWS guide).
   installPlanApproval: Manual
   name: sandboxed-containers-operator
   # Catalog source for the v4.22 redhat-operators index
-  # (docs-osc113-bare-metal.txt:525-526).
+  # (OSC 1.13 bare-metal guide).
   source: redhat-operators
   sourceNamespace: openshift-marketplace
   # Pinned to the 1.13.x CSV head from catalog-channels.txt; the doc example
-  # uses the identical value (docs-osc113-bare-metal.txt:527).
+  # uses the identical value (OSC 1.13 bare-metal guide).
   startingCSV: sandboxed-containers-operator.v1.13.1
   # STS-mode AWS clusters only (Technology Preview in 1.13): uncomment the env
   # block below and set the IAM role ARN created for OSC so the operator creates
-  # the IRSA-backed secret itself (docs-osc113-aws-peer-pods.txt:419-431;
-  # Subscription env example docs-osc113-aws-peer-pods.txt:696-699, example ARN
-  # at docs-osc113-aws-peer-pods.txt:705). Leave commented on non-STS clusters,
+  # the IRSA-backed secret itself (OSC 1.13 AWS guide; Subscription env
+  # example and example ARN in that guide). Leave commented on non-STS clusters,
   # where the Cloud Credential Operator provides credentials automatically
-  # (docs-osc113-aws-peer-pods.txt:421).
+  # (OSC 1.13 AWS guide).
   # config:
   #   env:
   #     - name: ROLEARN

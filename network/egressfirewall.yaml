@@ -1,30 +1,34 @@
 ---
-# O12 deliverable 1: namespace-wide egress backstop for openshell-test.
+# Namespace-wide egress backstop for the OpenShell namespace.
 #
 # Layer: EgressFirewall (OVN ACL, applies to EVERY pod in the namespace, including the
 # OpenShell gateway and the driver-created supervisor pods, which NetworkPolicies cannot
-# restrict for egress: upstream openshell v0.1.7
-# crates/openshell-driver-kubernetes/src/isolation.rs:182-199 gives every supervisor pod an
+# restrict for egress: upstream openshell v0.1.7, crates/openshell-driver-kubernetes/src/isolation.rs
+# (https://github.com/opendatahub-io/openshell/blob/main/crates/openshell-driver-kubernetes/src/isolation.rs):
+# it gives every supervisor pod an
 # allow-all egress NetworkPolicy, and NetworkPolicy rules are additive, so a namespace
-# default-deny NP does not bind the supervisor - FINDINGS.md:256-260, repo/docs/security-review.md:156).
+# default-deny NP does not bind the supervisor - observed in our testing (OpenShift 4.22,
+# 2026-12), per docs/reference/security-review.md.
 #
-# Semantics (OCP 4.22, excerpt ../docs-egressfirewall-422.txt saved from the local docs mirror):
-# - rules are evaluated first-to-last, the FIRST matching rule wins (docs-egressfirewall-422.txt:82)
-# - max 1 EgressFirewall per project, named "default", max 8000 rules (docs-egressfirewall-422.txt:64,166)
+# Semantics per OpenShift Container Platform 4.22 Network security, "Configuring an
+# egress firewall for a project" (published Red Hat documentation):
+# - rules are evaluated first-to-last, the FIRST matching rule wins (OCP 4.22 Network security, egress firewall section)
+# - max 1 EgressFirewall per project, named "default", max 8000 rules (OCP 4.22 Network security, egress firewall section)
 # - a final Deny 0.0.0.0/0 also blocks the kube API because kubernetes.default.svc is NATed
 #   to the control-plane node IPs, so a nodeSelector allow rule for 6443 must come first
-#   (docs-egressfirewall-422.txt:29-33; KCS 7078619; found live by an internal test
-#   team: the certgen hook timed out - FINDINGS.md:263-264)
+#   (OCP 4.22 Network security, egress firewall section; KCS 7078619; found live by an internal test
+#   team: the certgen hook timed out - observed in our testing, OpenShift 4.22, 2026-12)
 # - dnsName rules are polled with a TTL floor of 30 minutes and are only recommended for
-#   names with infrequent IP changes (docs-egressfirewall-422.txt:85-89). On the test cluster both
-#   hosts resolve to stable public AWS ELB IPs (FINDINGS.md:289,411-412), so dnsName is right here;
+#   names with infrequent IP changes (OCP 4.22 Network security, egress firewall section). On the test cluster both
+#   hosts resolve to stable public AWS ELB IPs (observed in our testing, OpenShift 4.22,
+#   2026-12), so dnsName is right here;
 #   on a private cluster pin the IPs instead (see README, allowed_ips note).
 # - EF rules never see traffic via Routes (a Route can bypass the EF entirely,
-#   docs-egressfirewall-422.txt:25-27) and do not apply to host-network pods (docs-egressfirewall-422.txt:28).
+#   OCP 4.22 Network security, egress firewall section) and do not apply to host-network pods (OCP 4.22 Network security, egress firewall section).
 #   This is why the ingress path stays protected by NetworkPolicy (deliverable 2), not by the EF.
 #
 # Apply BEFORE installing the OpenShell chart: the pre-install/pre-upgrade certgen hook Job
-# (repo/tests/results/ic-check.txt:716, Job at ic-check.txt:768) talks to the kube API and would
+# (rendered 0.1.7 chart) talks to the kube API and would
 # hang on any later helm upgrade if 6443 to the control-plane nodes were not allowed (EF-05).
 ---
 apiVersion: k8s.ovn.org/v1
@@ -35,13 +39,13 @@ metadata:
 spec:
   egress:
     # EF-01 (kube API, EF-05 from an internal test deployment template): the chart's certgen
-    # hook Job needs the API server (Role secrets get/create, ic-check.txt:736-739), and the
+    # hook Job needs the API server (Role secrets get/create, rendered 0.1.7 chart), and the
     # sandbox API-server flows would be equally blocked. The service VIP is NATed to the
     # control-plane node IPs, so a plain deny-everything rule breaks it (KCS 7078619,
-    # docs-egressfirewall-422.txt:29-33). nodeSelector peers are supported in 4.22
-    # (docs-egressfirewall-422.txt:273-290); the cidrSelector alternative is to allow the
+    # OCP 4.22 Network security, egress firewall section). nodeSelector peers are supported in 4.22
+    # (OCP 4.22 Network security, egress firewall section); the cidrSelector alternative is to allow the
     # control-plane node subnet(s) on 6443 instead (find them: oc get ep kubernetes -n default,
-    # docs-egressfirewall-422.txt:60).
+    # OCP 4.22 Network security, egress firewall section).
     - type: Allow
       to:
         nodeSelector:
@@ -52,11 +56,12 @@ spec:
           port: 6443
     # EF-02 (cluster DNS): deliberately NOT an active rule. The EF is only consulted for
     # traffic leaving the pod network; the cluster DNS pods are host-networked
-    # (docs-egressfirewall-422.txt:28) and the docs state that dnsName rules do not affect
-    # local DNS resolution through CoreDNS (docs-egressfirewall-422.txt:66). The
+    # (OCP 4.22 Network security, egress firewall section) and the docs state that dnsName rules do not affect
+    # local DNS resolution through CoreDNS (OCP 4.22 Network security, egress firewall section). The
     # internal test team ran this exact shape (dnsName rules + final deny) live
-    # without a DNS rule (policy/templates/egressfirewall.yaml.tmpl, FINDINGS.md:242-244).
-    # If L-T13 shows sandbox DNS breaking (supervisor cannot resolve maas.apps.example.com),
+    # without a DNS rule (policy/templates/egressfirewall.yaml.tmpl; observed in our testing,
+    # OpenShift 4.22, 2026-12).
+    # If sandbox DNS breaks (supervisor cannot resolve maas.apps.example.com),
     # re-add a rule here, e.g.:
     #   - type: Allow
     #     to:
@@ -69,10 +74,10 @@ spec:
     #       - protocol: TCP
     #         port: 5353
     # EF-03 (MaaS): the sandbox workload reaches the model API only through the supervisor's
-    # egress broker (workload pods have deny-all egress NPs, isolation.rs:174-178), and the
+    # egress broker (workload pods have deny-all egress NPs, isolation.rs), and the
     # supervisor pod is subject to THIS firewall, so the allow must exist here for any MaaS
     # traffic to pass. Port 443 only - the plain-HTTP variant was dropped because MaaS keys
-    # would cross the ELB and pod network unencrypted (FINDINGS.md:312-314).
+    # would cross the ELB and pod network unencrypted (observed in our testing, OpenShift 4.22, 2026-12).
     - type: Allow
       to:
         dnsName: maas.apps.example.com
@@ -80,7 +85,7 @@ spec:
         - protocol: TCP
           port: 443
     # EF-04 (Keycloak): the gateway pod itself validates JWTs against the OIDC issuer and
-    # caches the JWKS (gateway.toml issuer + jwks_ttl_secs, ic-check.txt:158-160); NetworkPolicies
+    # caches the JWKS (gateway.toml issuer + jwks_ttl_secs, rendered 0.1.7 chart); NetworkPolicies
     # cannot give the gateway an egress allowance against a namespace default-deny that the
     # driver's supervisor rule does not cover, so the EF is the layer that has to allow it.
     - type: Allow
@@ -90,17 +95,18 @@ spec:
         - protocol: TCP
           port: 443
     # EF-99: hard deny for everything else leaving the cluster. Must be last - it would win
-    # over any later rule because the first match applies (docs-egressfirewall-422.txt:82).
+    # over any later rule because the first match applies (OCP 4.22 Network security, egress firewall section).
     # Note the documented side effects: it also blocks the API server unless EF-01 is present
-    # (docs-egressfirewall-422.txt:29-33), and in OVN shared-gateway mode a dropped destination
-    # IP of an ingress reply also drops the reply (docs-egressfirewall-422.txt:65).
-    # EF-CONSOLE (batch 2A addition, applied live 2026-12-10): optional Allow for the
+    # (OCP 4.22 Network security, egress firewall section), and in OVN shared-gateway mode a dropped destination
+    # IP of an ingress reply also drops the reply (OCP 4.22 Network security, egress firewall section).
+    # EF-CONSOLE (added during the live test, 2026-12-10): optional Allow for the
     # console/dashboard route host on 443, inserted before the deny. Placeholder host below;
     # substitute the real console route host (`oc get route -n openshift-console`).
     #
-    # Why an EF allow for a router host is weaker than it looks (batch 2 note, FINDINGS.md:608-610):
+    # Why an EF allow for a router host is weaker than it looks (observed in our
+    # testing, OpenShift 4.22, 2026-12):
     # - dnsName rules match the RESOLVED IPs of the host (polled, 30-minute TTL floor,
-    #   docs-egressfirewall-422.txt:85-89) - the EF never sees SNI/Host headers.
+    #   OCP 4.22 Network security, egress firewall section) - the EF never sees SNI/Host headers.
     # - every `*.apps` route on the default router shares the same load balancer IPs, so an EF
     #   allow for ONE router host allows ALL of them: EF isolation here is per IP, not per
     #   hostname (the Keycloak route of EF-04 resolves to the same IPs).

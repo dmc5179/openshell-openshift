@@ -5,7 +5,7 @@
 # configure-maas-provider.sh — install the RHOAI MaaS provider profile and
 # register the provider instance with the OpenShell gateway (chart 0.1.7 /
 # ODH runtime flow; the same flow agent-ops validates against 0.1.7 in
-# src/agent-ops/guides/inference-routing-rhoai.md:58-98).
+# https://github.com/opendatahub-io/agent-ops/blob/main/guides/inference-routing-rhoai.md).
 #
 # Usage: configure-maas-provider.sh [-h | --help] [--dry-run] [--rotate]
 #
@@ -50,7 +50,7 @@
 #
 # This script never calls the MaaS gateway itself; only `openshell` CLI
 # traffic to the gateway happens. The chat-completion validation from inside
-# a sandbox is task O13 (see README.md here).
+# a sandbox is described in README.md here.
 
 set -euo pipefail
 # Private-by-default for any file this script creates (same hardening as
@@ -193,7 +193,7 @@ if [ "${DRY_RUN}" -eq 1 ]; then
 	fi
 	log "DRY-RUN: unset OPENAI_API_KEY"
 	log "DRY-RUN: token redacted: [REDACTED] (kept in the environment only)"
-	log "DRY-RUN: validation hint (task O13, from inside a sandbox attached to provider ${PROVIDER_NAME})."
+	log "DRY-RUN: validation hint (from inside a sandbox attached to provider ${PROVIDER_NAME})."
 	log "DRY-RUN: The bearer token must stay off the command line (visible in \`ps\`): stage it"
 	log "DRY-RUN: into a 0600 header file first, then pass that file with curl -H @file:"
 	log "DRY-RUN:   umask 077"
@@ -222,7 +222,7 @@ sk-oai-*) ;;
 *)
 	OPENAI_API_KEY=""
 	unset OPENAI_API_KEY
-	die "MaaS inference endpoints accept only API keys with the sk-oai- prefix (docs-maas-govern-llm-access.txt:1359-1361); regenerate the key"
+	die "MaaS inference endpoints accept only API keys with the sk-oai- prefix (see Red Hat OpenShift AI 3.5, Govern LLM access with Models-as-a-Service); regenerate the key"
 	;;
 esac
 
@@ -243,7 +243,7 @@ unset OPENAI_API_KEY
 log "Provider ${PROVIDER_NAME} (${PROFILE_ID}) is registered with the gateway."
 log "Attach it at sandbox create with --provider ${PROVIDER_NAME} and pass"
 log "--env OPENAI_BASE_URL=https://${MAAS_HOST}/v1 (inference-routing-rhoai.md:106-118)."
-log "Validation (O13): from inside the sandbox run a minimal chat completion for"
+log "Validation: from inside the sandbox run a minimal chat completion for"
 log "model ${MAAS_MODEL}; the sandbox sees only a revisioned placeholder in its"
 log "OPENAI_API_KEY (openshell:resolve:env:v<N>_...) — send that value verbatim as the"
 log "bearer; a hard-coded or unversioned placeholder is rejected by the supervisor"

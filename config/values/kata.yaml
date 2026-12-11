@@ -17,7 +17,7 @@
 # Enable by adding this file's relative path to gateway.values_files in the
 # private installer config copy (repo/config/README.md; the checked-in configs
 # ship values_files: []). Bare metal only; for cloud peer pods use
-# kata-remote.yaml instead. One runtime class per gateway (DESIGN.md decision 6);
+# kata-remote.yaml instead. One runtime class per gateway (docs/reference/design.md decision 6);
 # to run both runtimes, use two gateways in separate namespaces
 # (repo/kata/README.md, "Running kata and kata-remote side by side").
 server:

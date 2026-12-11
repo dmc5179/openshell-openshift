@@ -6,7 +6,7 @@ DRY-RUN: openshell profile import -f /tmp/maas-profile.eRQaPs/profile.yaml
 DRY-RUN: openshell provider create --name maas --type maas-openai --credential OPENAI_API_KEY
 DRY-RUN: unset OPENAI_API_KEY
 DRY-RUN: token redacted: [REDACTED] (kept in the environment only)
-DRY-RUN: validation hint (task O13, from inside a sandbox attached to provider maas).
+DRY-RUN: validation hint (from inside a sandbox attached to provider maas).
 DRY-RUN: The bearer token must stay off the command line (visible in `ps`): stage it
 DRY-RUN: into a 0600 header file first, then pass that file with curl -H @file:
 DRY-RUN:   umask 077

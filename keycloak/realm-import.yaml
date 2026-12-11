@@ -5,44 +5,44 @@
 # Why this CR and not configure-openshell-clients.sh: use the CR only when the
 # realm does not exist yet. The RHBK operator guide is explicit:
 #   "The Realm Import CR only supports creation of new realms and does not
-#    update or delete those." (docs-rhbk-operator-guide.txt:907, and :905 for
+#    update or delete those." (RHBK 26.6 Operator Guide for
 #    "will not be overwritten"). For an existing or shared realm, use the
 #    kcadm.sh script instead.
 #
-# Per docs-rhbk-operator-guide.txt:917-920: the CR goes in the same namespace
+# Per the RHBK 26.6 Operator Guide: the CR goes in the same namespace
 # as the Keycloak CR, `spec.keycloakCRName` names that CR, and `spec.realm`
 # takes a full RealmRepresentation (the shape of a realm export). Check the
 # result with:
 #   oc get keycloakrealmimports/openshell-realm-import -o go-template='{{range .status.conditions}}CONDITION: {{.type}} STATUS: {{.status}} {{.message}}{{"\n"}}{{end}}'
-# (docs-rhbk-operator-guide.txt:947). Delete the CR after a successful import
+# (RHBK 26.6 Operator Guide). Delete the CR after a successful import
 # so the operator cleans up its import Job and Pod
-# (docs-rhbk-operator-guide.txt:909).
+# (RHBK 26.6 Operator Guide).
 #
 # Secrets: the dashboard client is created WITHOUT a secret, so Keycloak
 # generates one at import time. Read it once afterwards (admin console ->
 # Clients -> openshell-dashboard-<ns> -> Credentials, or
 # `kcadm.sh get clients/<uuid>/client-secret -r openshell`,
-# docs-rhbk-server-admin-guide-26-6.txt:14434) and store it in
+# RHBK 26.6 Server Administration Guide) and store it in
 # secrets/dashboard-client-secret.txt (mode 0600) for the installer's
 # oidc.client_secret_file. No secret material belongs in this file.
 #
-# Token lifetimes (DESIGN-keycloak.md section 4): uncomment the three realm
+# Token lifetimes (docs/reference/keycloak-design.md section 4): uncomment the three realm
 # fields at the end of spec.realm to pin the design values (access token
 # 5 min, SSO idle 30 min, SSO max 10 h); otherwise the realm keeps the
-# Keycloak defaults (docs-rhbk-server-admin-guide-26-6.txt:5229, :5235, :5331).
+# Keycloak defaults (RHBK 26.6 Server Administration Guide).
 apiVersion: k8s.keycloak.org/v2beta1
 kind: KeycloakRealmImport
 metadata:
   name: openshell-realm-import
 spec:
   # Name of the Keycloak CR in the same namespace
-  # (docs-rhbk-operator-guide.txt:917).
+  # (RHBK 26.6 Operator Guide).
   keycloakCRName: keycloak
   realm:
     realm: openshell
     displayName: OpenShell
     enabled: true
-    # Realm roles (docs-rhbk-server-admin-guide-26-6.txt:14300 shows the same
+    # Realm roles (RHBK 26.6 Server Administration Guide shows the same
     # objects via kcadm). Realm roles are realm-wide: anyone with
     # openshell-admin can administer every gateway in this realm, so keep one
     # realm per trust boundary (installer/keycloak-dev-guide.md:37-40).
@@ -53,7 +53,7 @@ spec:
         - name: openshell-user
           description: OpenShell gateway user
     # Roles ride on groups; people (or LDAP/AD groups) join a group and
-    # inherit its roles (DESIGN-keycloak.md section 2). realmRoles are role
+    # inherit its roles (docs/reference/keycloak-design.md section 2). realmRoles are role
     # names, as in a realm export.
     groups:
       - name: openshell-admins
@@ -145,11 +145,11 @@ spec:
     # clients (configure-openshell-clients.sh does that check when it
     # reconciles an imported realm).
     #
-    # Token lifetimes, pinned to DESIGN-keycloak.md section 4 (seconds; the
+    # Token lifetimes, pinned to docs/reference/keycloak-design.md section 4 (seconds; the
     # design says the customer may tighten them):
-    # SSO Session Idle (docs-rhbk-server-admin-guide-26-6.txt:5229)
+    # SSO Session Idle (RHBK 26.6 Server Administration Guide)
     ssoSessionIdleTimeout: 1800
-    # SSO Session Max (docs-rhbk-server-admin-guide-26-6.txt:5235)
+    # SSO Session Max (RHBK 26.6 Server Administration Guide)
     ssoSessionMaxLifespan: 36000
-    # Access Token Lifespan (docs-rhbk-server-admin-guide-26-6.txt:5331)
+    # Access Token Lifespan (RHBK 26.6 Server Administration Guide)
     accessTokenLifespan: 300

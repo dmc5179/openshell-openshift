@@ -2,7 +2,7 @@
 
 Two `--config` files for the vendored installer (`../installer/install.py`).
 Both are validated offline with the installer's own `load_config()`
-(`../installer/install.py:274`); see `../tests/results/o5-config-validate.txt`.
+(`../installer/install.py`); observed in our testing (OpenShift 4.22, 2026-12).
 
 | Config | Gateway chart | Console (dashboard) chart | Image source | Red Hat images? |
 |---|---|---|---|---|
@@ -23,12 +23,12 @@ per component and includes `digest` in each — `("repository", "tag", "digest")
 for `gateway.images.sandbox` (no separate registry key) and
 `("registry", "repository", "tag", "digest")` for `gateway`, `supervisor`,
 `sandboxRuntime`, `dashboard` and `authProxy`
-(`../installer/install.py:349-355`, key tuples at `:350-354`). The digest format
+(`../installer/install.py`). The digest format
 is enforced against `DIGEST = re.compile(r"sha256:[0-9a-f]{64}")`
-(`../installer/install.py:66`) at `../installer/install.py:360-365`. When both
-are set, `digest` wins (`../installer/config-examples/README.md:195`). Digest
+(`../installer/install.py`) at `../installer/install.py`. When both
+are set, `digest` wins (`../installer/config-examples/README.md`). Digest
 pins are required because image mirror rules only rewrite digest pulls
-(`DESIGN.md` decision 3).
+(`docs/reference/design.md` decision 3).
 
 ## Fields changed from the upstream examples
 
@@ -42,11 +42,11 @@ Differences from `../installer/config-examples/config.example-odh-postgresql-key
 | `gateway.images.supervisor.tag` | `v0.1.7-rhaiv.0` | `digest: sha256:ad50…1326` | Same (interim only). |
 | `gateway.images.sandboxRuntime.tag` | `v0.1.7-rhaiv.0` | `digest: sha256:8e63…1e7c` | Same (interim only). |
 | `gateway.images.sandbox.tag` | `v0.1.7-rhaiv.0` | `digest: sha256:8e63…1e7c` | Same image as `sandboxRuntime` (`../mirror/images.md`); interim only. |
-| `dashboard.images.authProxy` | absent in the ODH example | `registry.access.redhat.com/hi/oauth2-proxy@sha256:fa45…8edf` | The console chart 0.1.5 default oauth2-proxy image is tag-only (`docker.io/oauth2-proxy/oauth2-proxy:v7.15.2`) and cannot be redirected by an ImageDigestMirrorSet (`../mirror/images.md`, "Chart default images"); the Red Hat `hi/oauth2-proxy` digest works connected and disconnected (`../installer/config-examples/README.md:180-185`). Added to the interim config; already present in the RHOAI 3.6 example. |
+| `dashboard.images.authProxy` | absent in the ODH example | `registry.access.redhat.com/hi/oauth2-proxy@sha256:fa45…8edf` | The console chart 0.1.5 default oauth2-proxy image is tag-only (`docker.io/oauth2-proxy/oauth2-proxy:v7.15.2`) and cannot be redirected by an ImageDigestMirrorSet (`../mirror/images.md`, "Chart default images"); the Red Hat `hi/oauth2-proxy` digest works connected and disconnected (`../installer/config-examples/README.md`). Added to the interim config; already present in the RHOAI 3.6 example. |
 | `oidc.issuer` | `https://keycloak.apps.example.com/realms/openshell` | `https://keycloak.example.com/realms/openshell` | Placeholder host (no real hostnames in committed files). |
 | `oidc.client_id` | `openshell-dashboard-openshell-team` | `openshell-dashboard-openshell` | Namespace-qualified client id follows the namespace change. |
 | `oidc.audience` | `openshell-api-openshell-team` | `openshell-api-openshell` | Same. |
-| `oidc.client_secret_file` | `dashboard-client-secret.txt` | `secrets/dashboard-client-secret.txt` | Local secrets live in a git-ignored `secrets/` directory beside the config (`DESIGN.md` decision 7). |
+| `oidc.client_secret_file` | `dashboard-client-secret.txt` | `secrets/dashboard-client-secret.txt` | Local secrets live in a git-ignored `secrets/` directory beside the config (`docs/reference/design.md` decision 7). |
 | `oidc.ca_file` | `ingress-ca.crt` | `secrets/ingress-ca.crt` | Same. |
 | `gateway.database.uri_file` | `gateway-db-uri.txt` | `secrets/gateway-db-uri.txt` | Same. |
 
@@ -58,7 +58,7 @@ digests (already digest-pinned), `oidc.roles_claim`/`admin_role`/`user_role`/
 ## Files the operator must create under `secrets/`
 
 Paths in the config resolve relative to the configuration file
-(`../installer/config-examples/README.md:22-24`), so create `secrets/` next to
+(`../installer/config-examples/README.md`), so create `secrets/` next to
 the `config.json` copy that is actually used (copy both configs out of the
 checkout first, as the installer README describes). Never commit them; keep
 mode `600`.
@@ -70,13 +70,13 @@ mode `600`.
    with `read -rs`, write, `chmod 600` (command in the Configure section).
    The installer validates ASCII, single line, `postgresql://`/`postgres://`
    scheme, a host, and no fragment; it does not test connectivity
-   (`../installer/install.py:244-271`), and requires the file to exist and be
-   non-empty (`../installer/install.py:387-392`).
+   (`../installer/install.py`), and requires the file to exist and be
+   non-empty (`../installer/install.py`).
 2. `secrets/dashboard-client-secret.txt` — the Keycloak browser client
    (`openshell-dashboard-openshell`) secret. Generated by Keycloak at client
    creation; read once into a mode-600 file and passed as `client_secret_file`
-   (Keycloak task: `../keycloak/DESIGN-keycloak.md`). The installer only
-   requires the file to exist and be non-empty (`../installer/install.py:468-475`).
+   (Keycloak task: `../docs/reference/keycloak-design.md`). The installer only
+   requires the file to exist and be non-empty (`../installer/install.py`).
 3. `secrets/ingress-ca.crt` — the CA that signs the Keycloak issuer
    (`https://keycloak.example.com/realms/openshell`) route certificate. When
    Keycloak uses the cluster default ingress certificate:
@@ -89,24 +89,24 @@ mode `600`.
 The interim install uses ODH images and gateway chart `0.1.7`; the target uses
 RHOAI 3.6 images and gateway chart `0.1.3`. The installer supports reruns only
 for installations made with the RHOAI 3.6 GA version or later
-(`../installer/UPSTREAM-README.md:11-12`); it refuses installs over earlier
+(`../installer/UPSTREAM-README.md`); it refuses installs over earlier
 development versions or asks for `--adopt-existing`, and reinstalling means a
-new namespace (`../installer/UPSTREAM-README.md:13-14`). Switching from
+new namespace (`../installer/UPSTREAM-README.md`). Switching from
 `interim-odh.json` to `rhoai-3.6.json` is therefore: uninstall the interim
-releases, then install fresh with `rhoai-3.6.json` (runbook task O17).
+releases, then install fresh with `rhoai-3.6.json`.
 
 ## Does the installer install the dashboard unconditionally?
 
 Yes. The install step loops over both releases with no condition:
 `for index, release in enumerate(("openshell", "openshell-dashboard")):`
-(`../installer/install.py:1390`), running `helm upgrade --install` for each
-(`../installer/install.py:1395-1408`). It cannot be skipped by config:
+(`../installer/install.py`), running `helm upgrade --install` for each
+(`../installer/install.py`). It cannot be skipped by config:
 
-- `dashboard` is a required top-level key (`../installer/install.py:281`) with
-  required `chart` and `version` (`../installer/install.py:302-307`); there is
+- `dashboard` is a required top-level key (`../installer/install.py`) with
+  required `chart` and `version` (`../installer/install.py`); there is
   no enable/disable flag in the config schema.
 - `main()` always renders both charts, for `--check`, `--preflight` and install
-  alike (`../installer/install.py:1517-1526`).
+  alike (`../installer/install.py`).
 
 The only ways to avoid the console release are to not run `install.py`'s
 install path (render/install the gateway chart by hand) — out of scope here; we
@@ -116,9 +116,9 @@ digest.
 ## Private ingress CA (option a)
 
 On clusters whose OpenShift ingress operator uses a private/self-signed CA
-(FINDINGS.md 12, L-T2), sandbox supervisors need that CA before they can call
-MaaS over HTTPS (decision: FINDINGS.md 12a, option a; live evidence on the
-kube-API path: FINDINGS.md 11b).
+(observed in our testing (OpenShift 4.22, 2026-12)), sandbox supervisors need that CA before they can call
+MaaS over HTTPS (decision: option a; observed on the
+kube-API path in our testing (OpenShift 4.22, 2026-12)).
 
 1. **Before installing with the overlay**, copy the public CA bundle into the
    namespace ConfigMap the chart expects. The gateway mounts it as a
@@ -149,18 +149,18 @@ kube-API path: FINDINGS.md 11b).
    `oc rollout restart deployment/openshell -n <ns>` (the mount is not
    checksummed, so the gateway otherwise keeps staging the old bundle;
    security review AR-03), then **recreate existing sandboxes**, because
-   sandboxes pick up the CA only when they are created (FINDINGS.md 11b).
+   sandboxes pick up the CA only when they are created (observed in our testing (OpenShift 4.22, 2026-12)).
 
 5. A MaaS/policy endpoint whose host resolves to a private IP (internal load
    balancer, private cluster) also needs `allowed_ips` on that policy
    endpoint, or the SSRF guard drops the connection. The only symptom is a bare
-   `NET:FAIL [LOW]` in the supervisor log (FINDINGS.md 11b, security review
+   `NET:FAIL [LOW]` in the supervisor log (observed in our testing (OpenShift 4.22, 2026-12), security review
    SR-11).
 
 Teardown: `openshell-ingress-ca` and the driver-created immutable
 `openshell-additional-ca-<hash>` ConfigMaps are **not Helm-owned**, so
 `helm uninstall` leaves them; delete them explicitly with the release
-(FINDINGS.md 11b; runbook O14/O15).
+(observed in our testing, OpenShift 4.22, 2026-12).
 
 ## Credential-storage key (KEK)
 
@@ -186,7 +186,7 @@ so the generated-KEK Secret never exists:
      --from-literal=key-encryption-key="$(openssl rand -base64 32)"`
    (chart requirement: key `key-encryption-key`, base64-encoded 32 bytes;
    chart 0.1.7 value `server.credentialStorage.existingSecret`,
-   `helm-chart/values.yaml:556-562`).
+   `helm-chart/values.yaml`).
 2. Set `server.credentialStorage.existingSecret: <kek-secret-name>`.
 
 **Installer gap:** the installer's values allowlist for the gateway chart

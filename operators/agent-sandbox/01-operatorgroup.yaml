@@ -2,12 +2,12 @@
 # OperatorGroup for the Red Hat build of Agent Sandbox operator.
 # The doc's console install uses "Installation mode: All namespaces on the
 # cluster" with "Installed Namespace: agent-sandbox-system"
-# (docs-osc113-agent-sandbox.txt:501-503). In OLM that shape is an OperatorGroup
+# (Agent Sandbox 1.13 docs). In OLM that shape is an OperatorGroup
 # in the operator namespace with NO spec.targetNamespaces: the operator watches
 # every namespace while the Subscription stays in agent-sandbox-system. The
 # empty spec below is that all-namespaces OperatorGroup; Sandbox CRs run in
 # workload namespaces, which is why all-namespaces mode is required
-# (docs-osc113-agent-sandbox.txt:530-559).
+# (Agent Sandbox 1.13 docs).
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
 metadata:

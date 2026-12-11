@@ -11,7 +11,7 @@
 # whatever that path already holds.
 #
 # Tested against the RHBK 26.6.9 kcadm (keycloak-admin-cli-26.6.9.redhat-00002)
-# on 2026-12-10 (FINDINGS.md section 22, L-T11). That kcadm rejects "--config"
+# on 2026-12-10 (observed in our testing (OpenShift 4.22, 2026-12)). That kcadm rejects "--config"
 # before the subcommand ("Unknown options: '--config'", exit 2), so every call
 # in this script appends the option after the subcommand arguments.
 #
@@ -19,7 +19,7 @@
 # client scope that carries the realm-roles claim are created when missing and
 # reconciled when they already exist. Nothing is deleted.
 #
-# Objects managed (per repo/keycloak/DESIGN-keycloak.md section 3):
+# Objects managed (per docs/reference/keycloak-design.md section 3):
 #   realm roles  openshell-admin, openshell-user
 #   groups       openshell-admins (carries openshell-admin),
 #                openshell-users  (carries openshell-user)
@@ -63,8 +63,8 @@
 #                          registered with the Admin CLI's truststore
 #                          subcommand: on RHBK 26.6.9 a PEM registered there
 #                          makes the next `config credentials` demand a
-#                          truststore password (FINDINGS.md section 22,
-#                          L-T11). Must be a PEM bundle
+#                          truststore password (observed in our testing
+#                          (OpenShift 4.22, 2026-12)). Must be a PEM bundle
 #                          ("-----BEGIN CERTIFICATE-----"); JKS/PKCS12 stores
 #                          are refused (security review SR-09). Convert with
 #                          `keytool -importkeystore` or
@@ -81,8 +81,8 @@
 #
 # Requires: kcadm.sh from a RHBK 26.x installation, python3 (JSON parsing).
 # Docs: RHBK 26.6 Server Administration Guide chapter "Admin CLI"
-# (../docs-rhbk-server-admin-guide-26-6.txt) and RHBK 26.6 Operator Guide
-# chapter "Automating a realm import" (../docs-rhbk-operator-guide.txt).
+# (Red Hat build of Keycloak 26.6 Server Administration Guide) and RHBK 26.6 Operator Guide
+# chapter "Automating a realm import" (RHBK 26.6 Operator Guide).
 
 set -euo pipefail
 # Private-by-default file creation; secrets/ and the per-run kcadm config land
@@ -209,10 +209,10 @@ TRUSTSTORE_PW=""
 
 # Run one kcadm.sh call against this run's private config file (the Admin CLI
 # stores its tokens there; keep it out of $HOME/.keycloak, see
-# docs-rhbk-server-admin-guide-26-6.txt:14087-14088). --config is appended
+# RHBK 26.6 Server Administration Guide). --config is appended
 # AFTER the subcommand: the RHBK 26.6.9 kcadm rejects it before the
-# subcommand ("Unknown options: '--config'", exit 2; FINDINGS.md section 22,
-# L-T11), and appending it at the end of the argument list works for every
+# subcommand ("Unknown options: '--config'", exit 2; observed in our testing
+# (OpenShift 4.22, 2026-12)), and appending it at the end of the argument list works for every
 # call form, including the two-word `config credentials` subcommand. In
 # --dry-run mode the command is printed instead, in the same order. No
 # argument printed here ever contains a secret value: the admin password
@@ -261,7 +261,7 @@ sys.exit(0 if any(x == sys.argv[2] for x in items) else 1)' "$1" "$2"
 # TLS trust material for kcadm.sh on RHBK 26.6.9. Registering a PEM with the
 # Admin CLI's truststore subcommand succeeds, but the following
 # `config credentials` then fails with "Console is not active, but truststore
-# password is required" (FINDINGS.md section 22, L-T11). Instead, the system
+# password is required" (observed in our testing (OpenShift 4.22, 2026-12)). Instead, the system
 # CA bundle plus KC_CACERT are wrapped into a temporary PKCS12 store holding
 # public certificates only, and the store is handed to the JVM through
 # KC_OPTS, which kcadm.sh passes on to java.
@@ -277,7 +277,7 @@ configure_tls() {
 	# reading them needs a password argument, which another local user could
 	# see in `ps` (security review SR-09; the RHBK docs mark password command
 	# options "generally not recommended",
-	# docs-rhbk-server-admin-guide-26-6.txt:14057) — and a store can hold
+	# RHBK 26.6 Server Administration Guide) — and a store can hold
 	# private keys. Convert with `keytool -importkeystore` or
 	# `openssl pkcs12 -in <store> -nokeys` first, or install the CA into the
 	# system trust store and leave KC_CACERT unset.
@@ -338,9 +338,9 @@ login() {
 		die "cannot read KC_ADMIN_PASSWORD_FILE: ${KC_ADMIN_PASSWORD_FILE}"
 	# The RHBK 26.6 Admin CLI prompts for the password when --password is
 	# omitted, unless KC_CLI_PASSWORD is set
-	# (docs-rhbk-server-admin-guide-26-6.txt:14085). The docs mark password
+	# (RHBK 26.6 Server Administration Guide). The docs mark password
 	# command options as "generally not recommended"
-	# (docs-rhbk-server-admin-guide-26-6.txt:14057), because arguments show up
+	# (RHBK 26.6 Server Administration Guide), because arguments show up
 	# in the process list; an environment assignment does not. The trade-off
 	# versus a kcadm prompt is that the script cannot run without the file,
 	# which is what non-interactive installs want anyway.
@@ -416,7 +416,7 @@ ensure_group_with_role() { # <group-name> <role-name>
 	if [ -z "$gid" ]; then
 		echo "Creating group ${group}..."
 		# Documented group operations: create groups, get groups
-		# (docs-rhbk-server-admin-guide-26-6.txt:14587-14589).
+		# (RHBK 26.6 Server Administration Guide).
 		kc create groups -r "$KC_REALM" -s "name=${group}"
 		probe_out "${WORK_DIR}/groups.json" groups -r "$KC_REALM" ||
 			die "cannot list groups in realm ${KC_REALM} after creation"
@@ -426,7 +426,7 @@ ensure_group_with_role() { # <group-name> <role-name>
 		echo "Keeping existing group ${group}."
 	fi
 	# get-roles lists the roles assigned to a group
-	# (docs-rhbk-server-admin-guide-26-6.txt:14633); check before adding so a
+	# (RHBK 26.6 Server Administration Guide); check before adding so a
 	# re-run does not trip a duplicate-mapping conflict.
 	if kc get-roles -r "$KC_REALM" --gname "${group}" > "${WORK_DIR}/grouproles.json" 2> "${WORK_DIR}/probe.err"; then
 		if group_has_role "${WORK_DIR}/grouproles.json" "$role"; then
@@ -438,7 +438,7 @@ ensure_group_with_role() { # <group-name> <role-name>
 	fi
 	echo "Adding realm role ${role} to group ${group}..."
 	# add-roles with --gname adds realm roles to a group (realm roles need no
-	# --cclientid) — docs-rhbk-server-admin-guide-26-6.txt:14403-14408.
+	# --cclientid) — RHBK 26.6 Server Administration Guide.
 	kc add-roles -r "$KC_REALM" --gname "${group}" --rolename "${role}"
 }
 
@@ -446,7 +446,7 @@ client_uuid() { # <clientId> -> uuid or empty
 	# Reused from installer/keycloak-dev-guide-create-openshell-clients.sh:212-216
 	# (lookup by clientId); documented as
 	# kcadm.sh get clients -r <realm> --fields id,clientId
-	# (docs-rhbk-server-admin-guide-26-6.txt:14426).
+	# (RHBK 26.6 Server Administration Guide).
 	if ! probe_out "${WORK_DIR}/clients.json" clients -r "$KC_REALM" --fields id,clientId; then
 		return 0
 	fi
@@ -529,7 +529,7 @@ print(match[0] if match else "")' "${WORK_DIR}/scopes.json")"
 	echo "Attaching the roles default client scope to ${label}..."
 	# Admin REST "add a default client scope to a client" mapping
 	# (PUT clients/{uuid}/default-client-scopes/{scopeId}); the update command
-	# pattern is documented in docs-rhbk-server-admin-guide-26-6.txt:14462.
+	# pattern is documented in RHBK 26.6 Server Administration Guide.
 	kc update "clients/${uuid}/default-client-scopes/${scope_id}" -r "$KC_REALM"
 }
 
@@ -609,7 +609,7 @@ ensure_dashboard_client() {
 	# installer/keycloak-dev-guide-create-openshell-clients.sh:260-295 (which
 	# GETs the client, edits it and PUTs it back); updating just the
 	# redirect-related fields has the same idempotent effect
-	# (docs-rhbk-server-admin-guide-26-6.txt:14462).
+	# (RHBK 26.6 Server Administration Guide).
 	kc update "clients/${uuid}" -r "$KC_REALM" \
 		-s "redirectUris=[\"${DASH_URL}/oauth2/callback\"]" \
 		-s "webOrigins=[\"${DASH_URL}\"]" \
@@ -688,7 +688,7 @@ fetch_dashboard_secret() {
 	chmod 700 secrets
 	[ -n "$DASH_UUID" ] || die "dashboard client was not configured in this run"
 	# Reused from installer/keycloak-dev-guide-create-openshell-clients.sh:324-335:
-	# read the generated secret once (docs-rhbk-server-admin-guide-26-6.txt:14434),
+	# read the generated secret once (RHBK 26.6 Server Administration Guide),
 	# stage it in the private work dir, then move it into place. umask 077 plus
 	# the explicit chmods give dir 0700 and file 0600. Only the path is printed.
 	if ! kc get "clients/${DASH_UUID}/client-secret" -r "$KC_REALM" > "${WORK_DIR}/secret.json" 2> "${WORK_DIR}/probe.err"; then

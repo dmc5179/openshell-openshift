@@ -10,21 +10,23 @@
 # installer/install.py:331-340).
 #
 # Class name: openshell-kata-remote - our own RuntimeClass
-# (repo/kata/openshell-kata-remote.yaml), not the operator-owned `kata-remote`
-# class (option 2b, recommended in repo/kata/README.md). It carries
+# (kata/openshell-kata-remote.yaml), not the operator-owned `kata-remote`
+# class (option 2b, recommended in kata/README.md). It carries
 # openshell.ai/sandbox-attachable="true", which the OpenShell driver's resource
 # admission requires on every RuntimeClass referenced by the rendered pod
-# template (repo/kata/README.md, Q1).
+# template (kata/README.md, Q1).
 #
 # Requires the peer-pods prerequisites first: peer-pods-cm ConfigMap, ports
-# 15150/9000, credentials (repo/operators/README.md), then
+# 15150/9000, credentials (operators/README.md), then
 # 11-kataconfig-peerpods.yaml. NOTE: agent-ops validated the `kata` class only;
 # kata-remote needs its own validation pass before production use
-# (src/agent-ops/guides/openshell-with-osc.md:196-201; repo/kata/README.md, Q5).
+# (agent-ops guide:
+# https://github.com/opendatahub-io/agent-ops/blob/main/guides/openshell-with-osc.md;
+# kata/README.md, Q5).
 #
 # Enable by adding this file's relative path to gateway.values_files in the
-# private installer config copy (repo/config/README.md). One runtime class per
-# gateway (DESIGN.md decision 6); to run both runtimes, use two gateways in
-# separate namespaces (repo/kata/README.md).
+# private installer config copy (config/README.md). One runtime class per
+# gateway (docs/reference/design.md decision 6); to run both runtimes, use two gateways in
+# separate namespaces (kata/README.md).
 server:
   defaultRuntimeClassName: openshell-kata-remote

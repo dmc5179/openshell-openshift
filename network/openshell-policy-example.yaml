@@ -1,56 +1,59 @@
 ---
-# O12 deliverable 4: OpenShell sandbox network policy - allow only the MaaS host on 443.
+# OpenShell sandbox network policy - allow only the MaaS host on 443.
 #
 # Layer: per-sandbox, L7, enforced by the supervisor's egress broker inside the sandbox.
 # OpenShell checks every outbound connection against the policy's network_policies section
-# and denies anything no rule allows (upstream docs HEAD,
-# upstream/openshell/docs/how-it-works/policies/network-rules.mdx:15-17).
+# and denies anything no rule allows (upstream docs HEAD:
+# https://github.com/opendatahub-io/openshell/blob/main/docs/how-it-works/policies/network-rules.mdx).
 # This is the only one of the three layers that can see hosts, paths and request shapes;
 # the EgressFirewall sees only IPs/ports, NetworkPolicies only pod/node identity.
 #
 # How the file is applied (chart 0.1.7: the policy travels with the sandbox, not the chart -
-# the gateway only carries policy_validation_failure_mode = "fail_closed", ic-check.txt:144):
+# the gateway only carries policy_validation_failure_mode = "fail_closed", rendered 0.1.7 chart):
 #   openshell sandbox create --name <name> --policy ./openshell-policy-example.yaml
 #   or export OPENSHELL_SANDBOX_POLICY="$PWD/openshell-policy-example.yaml" once
-# (docs/how-it-works/policies/manage-policies.mdx:31-49). Without it the sandbox falls back to
-# the image policy or the restrictive default (manage-policies.mdx:52-53).
+# (https://github.com/opendatahub-io/openshell/blob/main/docs/how-it-works/policies/manage-policies.mdx).
+# Without it the sandbox falls back to the image policy or the restrictive default.
 #
 # Schema citations (upstream docs HEAD):
 # - network_policies is a map of named rules; each rule = endpoints x binaries
-#   (docs/how-it-works/policies/schema.mdx:108-121 and network-rules.mdx:19-27)
-# - endpoint fields host/port/protocol/enforcement/access (schema.mdx:129-135,159-166);
-#   rest endpoints need access or rules, never both (schema.mdx:219-221)
+#   (schema.mdx and network-rules.mdx under
+#   https://github.com/opendatahub-io/openshell/blob/main/docs/how-it-works/policies/)
+# - endpoint fields host/port/protocol/enforcement/access (schema.mdx);
+#   rest endpoints need access or rules, never both (schema.mdx)
 # - binaries are matched by executable path, not by the command you type
-#   (network-rules.mdx:56-58)
+#   (network-rules.mdx)
 #
 # Live-cluster note (2026-12-08): the MaaS host resolves to public AWS ELB IPs, so the plain
-# host rule below is enough and allowed_ips stays commented (FINDINGS.md:411-412).
+# host rule below is enough and allowed_ips stays commented (observed in our testing,
+# OpenShift 4.22, 2026-12).
 ---
 network_policies:
   maas_api:
     # Only the model API host, HTTPS only. MaaS is served via a Gateway API listener behind
-    # the ingress ELB with TLS from the ingress CA (FINDINGS.md:289,286), not via a Route.
+    # the ingress ELB with TLS from the ingress CA (observed in our testing, OpenShift 4.22,
+    # 2026-12), not via a Route.
     endpoints:
       - host: maas.apps.example.com
         port: 443
         protocol: rest
         enforcement: enforce
         # Inference calls POST bodies (chat/completions), so read-write; tighten to a rules
-        # list if a sandbox only needs reads (schema.mdx:163-165).
+        # list if a sandbox only needs reads (schema.mdx).
         access: read-write
         # allowed_ips (PRIVATE CLUSTERS ONLY - keep commented here): if the MaaS host resolves
         # to a private address (internal LB / private cluster), the SSRF guard drops the
         # connection and the supervisor log shows only a bare "NET:FAIL [LOW]"
-        # (FINDINGS.md:322-324). Pin the addresses the host may resolve to:
+        # (observed in our testing, OpenShift 4.22, 2026-12). Pin the addresses the host may resolve to:
         # allowed_ips:
         #   - 10.20.0.0/16
         # Every address the hostname resolves to must fall inside the list, all endpoints
         # sharing the host+port must use the same list, and DNS rotation must be accounted
-        # for (network-rules.mdx:425-428). Loopback/link-local/metadata ranges are always
+        # for (network-rules.mdx). Loopback/link-local/metadata ranges are always
         # blocked, and the control-plane ports 2379/2380/6443/10250/10255 are blocked on
-        # exact-host endpoints (schema.mdx:146-155) - do not try to reach the kube API this way.
+        # exact-host endpoints (schema.mdx) - do not try to reach the kube API this way.
     binaries:
       # The path is the executable that OPENS the connection; python or a shebang script may
-      # be the real opener instead of curl (network-rules.mdx:56-58). Extend per sandbox image.
+      # be the real opener instead of curl (network-rules.mdx). Extend per sandbox image.
       - path: /usr/bin/curl
       - path: /usr/bin/python3

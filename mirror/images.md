@@ -3,26 +3,26 @@
 Everything the install pulls from the internet, with digests. Digests were
 resolved on 2026-12-07 (`skopeo inspect --no-tags` for tags that needed
 resolving; the rest are pinned by digest in the source file and were verified
-against the registry). `file:line` references are relative to
-`src/odh-openshell/deploy/rhoai/` unless marked otherwise.
+against the registry). File references are relative to
+`https://github.com/opendatahub-io/openshell/blob/main/deploy/rhoai/` unless marked otherwise.
 
 ## 1. OpenShell install images (`additionalImages` in imageset-config.yaml)
 
 | Image (repository) | Tag | Digest (sha256) | Source registry | Red Hat? | Needed for | Referenced at |
 |---|---|---|---|---|---|---|
-| opendatahub/odh-openshell-gateway | v0.1.7-rhaiv.0 | `sha256:8f7f886d53ad7d7a8338c4892662f160314f274d26fd7fddfe998a931535403f` | quay.io | no | interim | config-examples/config.example-odh-postgresql-keycloak.json:15 |
-| opendatahub/odh-openshell-supervisor | v0.1.7-rhaiv.0 | `sha256:ad503ffb861a658243405957c2d629d06dae505f3370e43ac35176125d8a1326` | quay.io | no | interim | config.example-odh-postgresql-keycloak.json:20 |
-| opendatahub/odh-openshell-sandbox | v0.1.7-rhaiv.0 | `sha256:8e63d230ea4950d9b0be9e173b400c9b11f9a898bea16bc1085c52a041601e7c` | quay.io | no | interim | config.example-odh-postgresql-keycloak.json:25 (same image again at :29 as `sandbox`) |
-| opendatahub/odh-openshell-dashboard | (digest-pinned, ODH build tagged by commit) | `sha256:cfb3b592c5909c7c1a5d5622f98a20bf8c503554d53b3441abb189140254450b` | quay.io | no | interim | config.example-odh-postgresql-keycloak.json:41 (digest in file; verified linux/amd64) |
-| hi/postgresql (PostgreSQL 18.4) | (digest-pinned) | `sha256:67599d73c3dae0e8685c2f9ba31c11028477816bbc254cf862543cfb11c2dc3f` | registry.access.redhat.com | yes | interim + RHOAI 3.6 (documented dev database) | README.md:174 |
-| rhoai/odh-openshell-gateway-rhel9 | (digest-pinned, from release) | `sha256:047f6737c921fc5f8c38140af9dd052d9c494c295eca52f91bd7f5c2cba0f079` | registry.redhat.io | yes | RHOAI 3.6 (commented in config) | config.example-rhoai-3.6-postgresql-keycloak.json:15 |
-| rhoai/odh-openshell-supervisor-rhel9 | (digest-pinned) | `sha256:74730d0078db3eb39ba7b88e027100d49fa09018a8c048b85e07dcdde8cb579e` | registry.redhat.io | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json:20 |
-| rhoai/odh-openshell-sandbox-rhel9 | (digest-pinned) | `sha256:f3edb7c938d7fdacc05ae40dd83656d6b737304aa3c29a55157bfad5719d8595` | registry.redhat.io | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json:25 (again at :29) |
-| rhoai/odh-openshell-dashboard-rhel9 | (digest-pinned) | `sha256:b1c4ae0e112ae974a7e61f62c7a5f6ed806585dec584e5289157d3c10ac12aa7` | registry.redhat.io | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json:41 |
-| hi/oauth2-proxy (oauth2-proxy 7.15.6) | (digest-pinned; repo has no version tags) | `sha256:fa4516e1c5bf6be0a7fc5291adc536e867951deee3449422a8bcfdef173c8edf` | registry.access.redhat.com | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json:46 |
+| opendatahub/odh-openshell-gateway | v0.1.7-rhaiv.0 | `sha256:8f7f886d53ad7d7a8338c4892662f160314f274d26fd7fddfe998a931535403f` | quay.io | no | interim | config-examples/config.example-odh-postgresql-keycloak.json |
+| opendatahub/odh-openshell-supervisor | v0.1.7-rhaiv.0 | `sha256:ad503ffb861a658243405957c2d629d06dae505f3370e43ac35176125d8a1326` | quay.io | no | interim | config.example-odh-postgresql-keycloak.json |
+| opendatahub/odh-openshell-sandbox | v0.1.7-rhaiv.0 | `sha256:8e63d230ea4950d9b0be9e173b400c9b11f9a898bea16bc1085c52a041601e7c` | quay.io | no | interim | config.example-odh-postgresql-keycloak.json (same image again at :29 as `sandbox`) |
+| opendatahub/odh-openshell-dashboard | (digest-pinned, ODH build tagged by commit) | `sha256:cfb3b592c5909c7c1a5d5622f98a20bf8c503554d53b3441abb189140254450b` | quay.io | no | interim | config.example-odh-postgresql-keycloak.json (digest in file; verified linux/amd64) |
+| hi/postgresql (PostgreSQL 18.4) | (digest-pinned) | `sha256:67599d73c3dae0e8685c2f9ba31c11028477816bbc254cf862543cfb11c2dc3f` | registry.access.redhat.com | yes | interim + RHOAI 3.6 (documented dev database) | README.md |
+| rhoai/odh-openshell-gateway-rhel9 | (digest-pinned, from release) | `sha256:047f6737c921fc5f8c38140af9dd052d9c494c295eca52f91bd7f5c2cba0f079` | registry.redhat.io | yes | RHOAI 3.6 (commented in config) | config.example-rhoai-3.6-postgresql-keycloak.json |
+| rhoai/odh-openshell-supervisor-rhel9 | (digest-pinned) | `sha256:74730d0078db3eb39ba7b88e027100d49fa09018a8c048b85e07dcdde8cb579e` | registry.redhat.io | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json |
+| rhoai/odh-openshell-sandbox-rhel9 | (digest-pinned) | `sha256:f3edb7c938d7fdacc05ae40dd83656d6b737304aa3c29a55157bfad5719d8595` | registry.redhat.io | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json (again at :29) |
+| rhoai/odh-openshell-dashboard-rhel9 | (digest-pinned) | `sha256:b1c4ae0e112ae974a7e61f62c7a5f6ed806585dec584e5289157d3c10ac12aa7` | registry.redhat.io | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json |
+| hi/oauth2-proxy (oauth2-proxy 7.15.6) | (digest-pinned; repo has no version tags) | `sha256:fa4516e1c5bf6be0a7fc5291adc536e867951deee3449422a8bcfdef173c8edf` | registry.access.redhat.com | yes | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json |
 
 The four `rhoai/odh-openshell-*-rhel9` images are relatedImages of
-`rhods-operator.3.6.0` (config-examples/README.md:159), so they also arrive
+`rhods-operator.3.6.0` (config-examples/README.md), so they also arrive
 automatically when the customer mirrors the full RHOAI 3.6 operator; the
 commented entries only matter for an OpenShell install without the full RHOAI
 operator.
@@ -35,9 +35,9 @@ as unknown during config validation).
 
 | Chart | Version | OCI digest (sha256) | Source registry | Red Hat? | Needed for | Referenced at |
 |---|---|---|---|---|---|---|
-| ghcr.io/nvidia/openshell/helm-chart | 0.1.7 | `sha256:3e5998c749390a6be3a4f553e52e488b6f692e19be7b8bf681a26285d1e18901` | ghcr.io | no | interim | config.example-odh-postgresql-keycloak.json:4-5 |
-| ghcr.io/nvidia/openshell/helm-chart | 0.1.3 | `sha256:44ec11bbf264fde0b65c804c856113a4dd322731a8b3803315724357855a434b` | ghcr.io | no | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json:4-5 |
-| quay.io/ai-openshell/charts/console | 0.1.5 | `sha256:846dcc5faf4845629e594785f3fe1b7b1242f20a88bd080d41efcc7668eba63e` | quay.io | no | both | config.example-odh-postgresql-keycloak.json:34-35 and config.example-rhoai-3.6-postgresql-keycloak.json:34-35 |
+| ghcr.io/nvidia/openshell/helm-chart | 0.1.7 | `sha256:3e5998c749390a6be3a4f553e52e488b6f692e19be7b8bf681a26285d1e18901` | ghcr.io | no | interim | config.example-odh-postgresql-keycloak.json |
+| ghcr.io/nvidia/openshell/helm-chart | 0.1.3 | `sha256:44ec11bbf264fde0b65c804c856113a4dd322731a8b3803315724357855a434b` | ghcr.io | no | RHOAI 3.6 | config.example-rhoai-3.6-postgresql-keycloak.json |
+| quay.io/ai-openshell/charts/console | 0.1.5 | `sha256:846dcc5faf4845629e594785f3fe1b7b1242f20a88bd080d41efcc7668eba63e` | quay.io | no | both | config.example-odh-postgresql-keycloak.json and config.example-rhoai-3.6-postgresql-keycloak.json |
 
 Digests are the OCI manifest digests (`helm pull` output, cross-checked with
 `skopeo inspect --raw | sha256sum`). The pulled `.tgz` files (in `repo/out/charts/`,
@@ -53,7 +53,7 @@ git-ignored) hash to `5ce3e63648d1a80f96f748063e44444069667ae9049457b8aded35cdb2
 | helm-chart 0.1.7 | `ghcr.io/nvidia/openshell/gateway` | tag defaults to appVersion 0.1.7 | installer config `gateway.images.gateway` (digest) |
 | helm-chart 0.1.7 | `ghcr.io/nvidia/openshell/sandbox` | 0.1.7 | `gateway.images.sandboxRuntime`/`sandbox` (digest) |
 | helm-chart 0.1.7 | `ghcr.io/nvidia/openshell/supervisor` | 0.1.7 | `gateway.images.supervisor` (digest) |
-| helm-chart 0.1.7 | `nvcr.io/nvidia/base/ubuntu` (default sandbox `--from` image) | tag 24.04 | NOT digest-pinnable as shipped: override the sandbox image values to a digest-pinned mirror copy, or mirror it - flag for O5/O7 |
+| helm-chart 0.1.7 | `nvcr.io/nvidia/base/ubuntu` (default sandbox `--from` image) | tag 24.04 | NOT digest-pinnable as shipped: override the sandbox image values to a digest-pinned mirror copy, or mirror it |
 | helm-chart 0.1.3 | same four with appVersion 0.1.3 | as above | as above |
 | console 0.1.5 | `quay.io/ai-openshell/console` | tag defaults to appVersion 0.1.5 | installer config `dashboard.images.dashboard` (digest) |
 | console 0.1.5 | `docker.io/oauth2-proxy/oauth2-proxy` | tag v7.15.2 | NOT rewritable by IDMS (tag): RHOAI config overrides it with `hi/oauth2-proxy` by digest; the interim ODH config does not - gap flagged below |
@@ -63,9 +63,9 @@ git-ignored) hash to `5ce3e63648d1a80f96f748063e44444069667ae9049457b8aded35cdb2
 The operators block of `imageset-config.yaml` mirrors the catalog, the
 selected bundles, and every bundle relatedImage, so none of these are listed
 in `additionalImages`. All are Red Hat images from `registry.redhat.io`;
-digests below are from the rendered v4.22 catalog (`olm.bundle` relatedImages,
-`/tmp/o1-index.json`), which matches what the oc-mirror dry run resolved
-(29 images, `repo/mirror/dry-run.txt`).
+digests below are from the rendered v4.22 catalog (`olm.bundle` relatedImages),
+which matches what the oc-mirror dry run resolved
+(29 images, `dry-run.txt`).
 
 Catalog: `registry.redhat.io/redhat/redhat-operator-index:v4.22`
 @ `sha256:59d3c5cccd651235b044c7ab3d92fcca8ba5290c094d8ebe7c4fdadf3b811d9f`.
@@ -119,7 +119,7 @@ Per-user custom peer-pod VM images built FROM `podvm-builder` are not covered
 
 ## 4. Disconnected-readiness CI check (upstream repo)
 
-`src/odh-openshell/.github/workflows/disconnected-readiness.yml`
+`https://github.com/opendatahub-io/openshell/blob/main/.github/workflows/disconnected-readiness.yml`
 ("Disconnected Readiness") runs on PRs to main/master. Its single job is an
 external reusable workflow call, not a local check:
 
@@ -128,8 +128,8 @@ external reusable workflow call, not a local check:
 - inputs: `rules: ""` (empty = the scorer's default ruleset)
 
 So upstream scores a PR's disconnected-readiness against its mirror
-declared somewhere the scorer can read (not fetched, per task instructions);
-it does not validate our `imageset-config.yaml`. O8's equivalent check here
+declared somewhere the scorer can read (not fetched for this write-up);
+it does not validate our `imageset-config.yaml`. The equivalent check here
 is the oc-mirror dry run in `dry-run.txt`.
 
 ## 5. Known gaps / open items
@@ -140,7 +140,7 @@ is the oc-mirror dry run in `dry-run.txt`.
   interim disconnected install would pull that tag un-rewritten. Recommend
   setting `authProxy` to the `hi/oauth2-proxy` digest from section 1 in the
   interim config too (and uncommenting that image in imageset-config.yaml
-  until the RHOAI 3.6 switch) - decision for O5/O7.
+  until the RHOAI 3.6 switch).
 - Default sandbox image `nvcr.io/nvidia/base/ubuntu:24.04` (tag): same
   treatment - override or mirror by digest before the first
   `openshell sandbox create --from` on the disconnected cluster.

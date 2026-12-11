@@ -1,7 +1,7 @@
 # Installer-host bundle (air-gapped install host)
 
 How to prepare an offline host that runs the OpenShell installer
-(`install.py` from `deploy/rhoai`, vendored under `installer/` by task O4).
+(`install.py` from `deploy/rhoai`, vendored under `installer/`).
 Everything the host needs is either in this bundle, already in the mirror
 registry (images via `imageset-config.yaml`, charts via `mirror-charts.sh`),
 or fetched from Red Hat's download mirrors on a connected machine first.
@@ -69,7 +69,7 @@ HELM_BIN=./helm OC_BIN=./oc OCMIRROR_BIN=./oc-mirror \
 
 Copy the vendored installer (`installer/install.py`, `installer/verify.py`,
 plus your `config.json`, client-secret file and DB-URI file) into the bundle
-by hand; secrets stay out of this repository (DESIGN.md decision 7).
+by hand; secrets stay out of this repository (docs/reference/design.md decision 7).
 
 ## 2. helm, oc, oc-mirror from the Red Hat mirrors (document only)
 
@@ -94,14 +94,14 @@ Copy the binaries into `tools/` (or anywhere on `PATH`) and verify the
 ## 3. OpenShell CLI (document only, not downloaded here)
 
 The CLI is installed by the pinned upstream script from agent-ops,
-`scripts/install-openshell-cli.sh`, which pins:
+[`scripts/install-openshell-cli.sh`](https://github.com/opendatahub-io/agent-ops/blob/main/scripts/install-openshell-cli.sh), which pins:
 
 - `OPENSHELL_VERSION="v0.1.7"`
 - `INSTALLER_COMMIT="5d25211b25a8fc887e8d5c606d57d6ab22f1d76c"`
 - installer URL `https://raw.githubusercontent.com/NVIDIA/OpenShell/<commit>/install.sh`,
   with a SHA-256 pin of that installer
 
-(`O1-report.md:38,144`.) The install path needs internet, so run it on the
+The install path needs internet, so run it on the
 connected build host only, then copy the resulting `openshell` binary into
 the bundle:
 
@@ -140,8 +140,8 @@ uv pip install --offline --no-index --find-links ./wheels PyYAML==6.0.3
 
 Charts are pulled by the installer from the mirror registry
 (`gateway.chart: oci://<mirror>/openshell-charts/helm-chart`,
-`dashboard.chart: oci://<mirror>/openshell-charts/console`, set by O5/O7 from
-what `mirror-charts.sh` pushed); run `helm registry login <mirror>` first if
+`dashboard.chart: oci://<mirror>/openshell-charts/console`, as pushed by
+`mirror-charts.sh`); run `helm registry login <mirror>` first if
 the mirror requires auth (installer README, "OpenShell Charts").
 
 Finally, wait for the IDMS to roll out (`oc get mcp` → `UPDATED=True` for

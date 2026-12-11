@@ -6,19 +6,22 @@ Companion files: `openshell-kata.yaml` (bare metal), `openshell-kata-remote.yaml
 (cloud peer pods), `../config/values/kata.yaml` and `../config/values/kata-remote.yaml`
 (installer values overlays). DESIGN decisions 4, 5 and 6 apply.
 
-Sources (short name used in citations below -> full path):
+Sources (short name used in citations below -> full reference):
 
-- `install.py` -> `repo/installer/install.py` (vendored, unmodified)
+- `install.py` -> `installer/install.py` (vendored, unmodified)
 - `driver.rs`, `config.rs`, `sandbox_runtime.rs`, `warm_pool.rs`, `resource_admission.rs`
   -> upstream OpenShell `crates/openshell-driver-kubernetes/src/`
-  (`upstream/openshell`); `core-resource_admission.rs`
+  (https://github.com/opendatahub-io/openshell); `core-resource_admission.rs`
   -> `crates/openshell-core/src/resource_admission.rs`
-- `openshell-with-osc.md` -> `../src/agent-ops/guides/openshell-with-osc.md`
-- `docs-osc113-bare-metal.txt`, `docs-osc113-aws-peer-pods.txt`,
-  `docs-osc113-agent-sandbox.txt` -> OSC 1.13 docs copies in the repo parent
-- chart files -> `repo/out/charts/helm-chart-0.1.7.tgz` and
-  `helm-chart-0.1.3.tgz` (`tar -xzOf <chart>.tgz helm-chart/...`)
-- CRD -> `../bundle/manifests/agents.x-k8s.io_sandboxes.yaml`
+- the agent-ops guide
+  -> https://github.com/opendatahub-io/agent-ops/blob/main/guides/openshell-with-osc.md
+- OSC 1.13 docs, cited by short name: *Deploying OpenShift sandboxed containers
+  on bare-metal servers* ("OSC bare-metal doc"), *Deploying OpenShift sandboxed
+  containers on AWS* ("OSC AWS doc", peer pods), and *Red Hat build of Agent
+  Sandbox* ("Agent Sandbox doc")
+- chart files -> the OpenShell helm charts 0.1.3 and 0.1.7 (`values.yaml`,
+  `templates/_helpers.tpl`; extract with `tar -xzOf <chart>.tgz helm-chart/...`)
+- CRD -> the Agent Sandbox CRD `sandboxes.agents.x-k8s.io`
 
 ## Recommendation (Q2 in one line)
 
@@ -40,14 +43,14 @@ template, whichever configuration source set it.
 Code path:
 
 1. The installer merges `values_files` overlays into the gateway values and
-   rejects any key outside its allowlist (`install.py:99-113`,
-   `install.py:325-340`). `server.defaultRuntimeClassName` is allowlisted
-   (`install.py:73-96`, key at `install.py:80`).
+   rejects any key outside its allowlist (`install.py`).
+   `server.defaultRuntimeClassName` is allowlisted
+   (`install.py`, `server` section).
 2. The chart maps `server.defaultRuntimeClassName` into the Kubernetes driver
    config as `default_runtime_class_name` (helm-chart-0.1.7
    `templates/_helpers.tpl:694`; same mapping in helm-chart-0.1.3 at
-   `templates/_helpers.tpl:543`; value documented at helm-chart-0.1.7
-   `values.yaml:467-472`).
+   `templates/_helpers.tpl:543`; value documented in helm-chart-0.1.7
+   `values.yaml`).
 3. The driver resolves the sandbox pod's runtime class in precedence order:
    caller template `runtime_class_name`, then `driver_config.pod.runtime_class_name`,
    then the gateway default `params.default_runtime_class_name`, and inserts
@@ -57,7 +60,7 @@ Code path:
    operator enabled `allow_driver_config`, which is disabled by default and
    rejected with "caller driver config is disabled" otherwise
    (`core-resource_admission.rs:110-117`; chart defaults in helm-chart-0.1.7
-   `values.yaml:502-509`: `allowDriverConfig: false`,
+   `values.yaml`: `allowDriverConfig: false`,
    `resourceAdmission.enabled: true`).
 4. Sandbox creation always runs resource admission on the rendered Sandbox CR
    pod template (`driver.rs:2718-2719` -> `driver.rs:2247-2275`, which admits
@@ -78,47 +81,45 @@ Code path:
    must label the referenced resource before use (configuration.mdx:1479-1490).
    `upgrade/0-1-0.mdx:61` states the same for the caller path.
 7. Operationally confirmed: the agent-ops guide applies exactly this label
-   before setting `server.defaultRuntimeClassName` via Helm
-   (`openshell-with-osc.md:47-68`, `openshell-with-osc.md:90`), and its
+   before setting `server.defaultRuntimeClassName` via Helm, and its
    troubleshooting entry maps "external resource not admitted by required
-   labels" to the RuntimeClass approval label (`openshell-with-osc.md:205`).
+   labels" to the RuntimeClass approval label.
 
 Consequences for this repo: our RuntimeClass manifests set
 `openshell.ai/sandbox-attachable: "true"` at creation. Removing the label (or
 disabling `server.drivers.kubernetes.resourceAdmission.enabled`) is not
 something we do; disabling admission globally would weaken the sandbox approval
 model for PVCs too. The label approves the class for every OpenShell gateway on
-the cluster using the default admission policy (`openshell-with-osc.md:76-78`).
+the cluster using the default admission policy (agent-ops guide).
 
 ## Q2. Who creates and owns `kata`/`kata-remote`, and should we label it or
 create our own class?
 
 **Ownership:** the OSC operator creates the RuntimeClass when the KataConfig CR
 is reconciled - "You must create the KataConfig custom resource (CR) to install
-kata-remote as a runtime class on your worker nodes"
-(`docs-osc113-aws-peer-pods.txt:934`; the verification output shows `kata`
-appearing right after the bare-metal KataConfig install,
-`docs-osc113-bare-metal.txt:971-979`, and `kata-remote` after the peer-pods
-install, `docs-osc113-aws-peer-pods.txt:988-999`). KataConfig is "a custom
-resource used to configure and launch OpenShift sandboxed containers"
-(`docs-osc113-agent-sandbox.txt:829`), and the kata runtime is "installed by the
-OpenShift sandboxed containers Operator" (`docs-osc113-agent-sandbox.txt:823`).
+kata-remote as a runtime class on your worker nodes" (OSC AWS doc; the
+verification output in the OSC bare-metal doc shows `kata` appearing right
+after the bare-metal KataConfig install, and the OSC AWS doc shows
+`kata-remote` after the peer-pods install). KataConfig is "a custom resource
+used to configure and launch OpenShift sandboxed containers" and the kata
+runtime is "installed by the OpenShift sandboxed containers Operator"
+(Agent Sandbox doc).
 
-**Option (a) - labelling the operator's RuntimeClass - is what agent-ops does
-(`openshell-with-osc.md:47-68`), but we should not copy it:**
+**Option (a) - labelling the operator's RuntimeClass - is what the agent-ops
+guide does, but we should not copy it:**
 
 - DESIGN decision 4: install operators through OLM and "don't edit
   operator-owned objects". A label on `kata`/`kata-remote` is an edit of an
   operator-owned cluster-scoped object.
 - The object can be recreated without our involvement: peer-pods image updates
-  go through KataConfig delete + re-create (`docs-osc113-aws-peer-pods.txt:1419`),
-  and a KataConfig deletion reboots nodes and rebuilds the runtime payload
-  (`docs-osc113-aws-peer-pods.txt:1504`). A recreated class loses the label, and
+  go through KataConfig delete + re-create, and a KataConfig deletion reboots
+  nodes and rebuilds the runtime payload (OSC AWS doc). A recreated class loses
+  the label, and
   sandbox creation then fails closed with "external resource not admitted by
   required labels" (Q1) until someone re-labels by hand.
 - agent-ops itself treats the label as fragile: it records an ownership
   annotation, refuses on conflicting labels, and removes both on cleanup
-  (`openshell-with-osc.md:49-78`, `openshell-with-osc.md:226-244`).
+  (agent-ops guide).
 
 **Option (b) - our own RuntimeClass (`openshell-kata`, `openshell-kata-remote`)
 with the same `handler`, `overhead` and `scheduling` as the operator's - is
@@ -129,12 +130,11 @@ recommended:**
   recreation, and removing OpenShell is a plain `oc delete runtimeclass`.
 - RuntimeClass is ordinary cluster-scoped configuration that admins create and
   modify per the OSC docs themselves (overhead edits via `oc apply`,
-  `docs-osc113-bare-metal.txt:1078-1099`).
+  OSC bare-metal doc).
 - Same behavior: `handler` selects the same operator-installed runtime, and
   copying `overhead`/`scheduling` keeps scheduling and node capacity accounting
-  identical (bare-metal defaults documented at
-  `docs-osc113-bare-metal.txt:1037-1051`; eligible-node label at
-  `docs-osc113-bare-metal.txt:582-592`).
+  identical (bare-metal defaults and the eligible-node label documented in the
+  OSC bare-metal doc).
 - Maintenance cost: re-check `handler`/`overhead`/`scheduling` against the live
   operator class after OSC upgrades (`oc get runtimeclass kata -o yaml`) and
   sync our manifest if the platform team tuned it. This is the one real
@@ -158,7 +158,7 @@ supervisor pod?
   via `with_runtime_class` (`sandbox_runtime.rs:325-333`, wired at
   `driver.rs:3681-3682`).
 - The installer's gateway allowlist has no supervisor runtime-class key
-  (`install.py:73-96`: `server` allows `workspaceStorageClass`,
+  (`install.py`: `server` allows `workspaceStorageClass`,
   `workspaceDefaultStorageSize`, `defaultRuntimeClassName`,
   `sandboxImagePullSecrets`), and the charts expose no
   `supervisorRuntimeClassName` values key either (helm-chart-0.1.7
@@ -171,12 +171,12 @@ Consequence: supervisor pods (and the gateway) keep running under the cluster
 default runtime (runc); only workload pods get the VM boundary. That is the
 agent-ops-validated shape: "The workload pod uses the selected Kata
 RuntimeClass; the supervisor retains its own runtime configuration"
-(`openshell-with-osc.md:95-97`). It also means a kata pod listing by
-`spec.runtimeClassName` (`docs-osc113-aws-peer-pods.txt:1679-1693`) will show
+(agent-ops guide). It also means a kata pod listing by
+`spec.runtimeClassName` (OSC AWS doc) will show
 workload pods, not supervisor pods, and supervisor pods do not consume kata
 overhead. The isolation story is unchanged: the supervisor is trusted OpenShell
-code enforcing policy (endpoint, HTTP, executable identity,
-`openshell-with-osc.md:191-194`).
+code enforcing policy (endpoint, HTTP, executable identity;
+agent-ops guide).
 
 ## Q4. Does `runtimeClassName` end up in `spec.podTemplate.spec` of the Sandbox CR?
 
@@ -190,14 +190,12 @@ Warm pools render the same shape (`warm_pool.rs:171-190`), so prewarmed
 runtimes carry the class too.
 
 The Red Hat Agent Sandbox CRD accepts it: `sandboxes.agents.x-k8s.io` serves
-`v1beta1` (storage version) with `spec.podTemplate`
-(`../bundle/manifests/agents.x-k8s.io_sandboxes.yaml:37`) and
-`spec.podTemplate.spec.runtimeClassName` (same file, `:2831`). The OSC docs use
+`v1beta1` (storage version) with `spec.podTemplate` and
+`spec.podTemplate.spec.runtimeClassName`. The OSC docs use
 the same field: "Red Hat build of Agent Sandbox integrates OpenShift sandboxed
 containers through the runtimeClassName field. When you create a Sandbox custom
 resource (CR), specify the runtime class in the pod template"
-(`docs-osc113-agent-sandbox.txt:360`; example at
-`docs-osc113-agent-sandbox.txt:534-543`).
+(Agent Sandbox doc; includes an example).
 
 ## Q5. `kata` vs `kata-remote` for OpenShell
 
@@ -212,26 +210,26 @@ kernel, not the RHCOS node kernel.
 **Validated (`kata`, bare metal):** agent-ops passed end to end on OpenShift
 4.22.22, OSC operator 1.13.1 and Red Hat build of Agent Sandbox 0.9.0 "using the
 `kata` RuntimeClass", with the workload under `restricted-v2` without added
-capabilities (`openshell-with-osc.md:196-201`). That validation covered the
-guest-kernel probes (sandbox create + `uname -r` guest kernel,
-`openshell-with-osc.md:101-145`) and the binary-aware network policy checks
-(curl allowed / Python denied with audit events, `openshell-with-osc.md:147-188`).
+capabilities. That validation covered the
+guest-kernel probes (sandbox create + `uname -r` guest kernel) and the
+binary-aware network policy checks
+(curl allowed / Python denied with audit events).
 
 **Untested for `kata-remote` (peer pods):** "Peer pods (`kata-remote`), GPU
 runtimes and other guest kernel combinations need separate validation"
-(`openshell-with-osc.md:198-201`). Concretely unvalidated:
+(agent-ops guide). Concretely unvalidated:
 
 - whether the peer-pod pod VM image's guest kernel provides Landlock ABI 3 and
   the required seccomp user-notification/ADDFD behavior - the VM "is created
   through a remote hypervisor" and "acts as a regular pod on the worker node,
   with its corresponding VM running elsewhere"
-  (`docs-osc113-agent-sandbox.txt:839-841`), so the guest kernel is whatever the
+  (Agent Sandbox doc), so the guest kernel is whatever the
   pod VM image (AMI) ships, not the node kernel;
 - the probe-based admission (task-memory access, `SO_BINDTODEVICE`) and the
   binary-identity network policy behavior inside that remote VM;
 - operational behavior across the peer-pod path (ports 15150/9000 between
-  workers, `docs-osc113-aws-peer-pods.txt:760-805`; traffic routed via the
-  sandbox router, `docs-osc113-agent-sandbox.txt:569`), including cold start and
+  workers, OSC AWS doc; traffic routed via the sandbox router,
+  Agent Sandbox doc), including cold start and
   overhead accounting.
 
 **What we ship:** DESIGN decision 6 - bare metal uses `kata`, cloud uses
@@ -241,7 +239,7 @@ runtimes and other guest kernel combinations need separate validation"
 validation pass (cluster tests, DESIGN decision 10) before relying on it in
 production. Note for the chart-version question: releases from 0.1.3 onward
 include the pre-5.19 legacy-kernel fixes (NVIDIA/OpenShell#4150,
-`install.py:50-53`), which relaxes *some* guest-kernel requirements for older
+`install.py`), which relaxes *some* guest-kernel requirements for older
 kernels, but the Landlock ABI 3 requirement above stands (support-matrix.mdx:182).
 
 ---
@@ -250,22 +248,21 @@ kernels, but the Landlock ABI 3 requirement above stands (support-matrix.mdx:182
 
 One runtime class per gateway (DESIGN decision 6). `defaultRuntimeClassName` is
 a gateway-wide default applied when the create request does not specify a class
-(helm-chart-0.1.7 `values.yaml:467-472`; `config.rs:493-497`); per-sandbox
+(helm-chart-0.1.7 `values.yaml`; `config.rs:493-497`); per-sandbox
 selection needs `allow_driver_config`, which stays disabled
-(`openshell-with-osc.md:95-99`; runtimes.mdx:100-113).
+(agent-ops guide; runtimes.mdx:100-113).
 
 1. **KataConfig done first.** Bare metal:
    `oc apply -f ../operators/sandboxed-containers/10-kataconfig-baremetal.yaml`.
    Cloud/AWS: peer-pods prerequisites and credentials first
    (`../operators/README.md`, "Peer pods on AWS"), then
    `11-kataconfig-peerpods.yaml`. The KataConfig install reboots all selected
-   workers (10-60+ minutes; `docs-osc113-bare-metal.txt:930`,
-   `docs-osc113-aws-peer-pods.txt:938`). Wait until `oc get kataconfig` shows
+   workers (10-60+ minutes; OSC bare-metal doc and OSC AWS doc). Wait until
+   `oc get kataconfig` shows
    the KataNodes installed and `InProgress` False without a reason
-   (`docs-osc113-bare-metal.txt:963-969`).
+   (OSC bare-metal doc).
 2. **RuntimeClass check.** `oc get runtimeclass` - expect `kata` (bare metal,
-   `docs-osc113-bare-metal.txt:971-979`) or `kata-remote` (cloud,
-   `docs-osc113-aws-peer-pods.txt:988-999`). Record the live
+   OSC bare-metal doc) or `kata-remote` (cloud, OSC AWS doc). Record the live
    handler/overhead/scheduling:
    `oc get runtimeclass kata -o yaml` (resp. `kata-remote`). Apply our class
    with matching fields:
@@ -276,14 +273,14 @@ selection needs `allow_driver_config`, which stays disabled
 3. **Add the values file to the installer config's `values_files`.** In the
    private copy of the installer config (not the checked-in one), set
    `"gateway": { ..., "values_files": ["config/values/kata.yaml"] }` - paths
-   resolve relative to the config file (`install.py:336`). The overlay merges
-   in listed order, later files winning for scalars (`install.py:331-340`),
-   and any key outside the allowlist fails the run (`install.py:99-113`).
+   resolve relative to the config file (`install.py`). The overlay merges
+   in listed order, later files winning for scalars, and any key outside the
+   allowlist fails the run (`install.py`).
    `../config/README.md` documents the two configs; the Kata overlay is the
    "values overlay added later" it mentions.
 4. **Install.** Run the installer as in `../installer/UPSTREAM-README.md`
    (`install.py --config <config.json>`; it writes the merged values and calls
-   `helm --values`, `install.py:1554-1564`). A `--check` run first catches
+   `helm --values`). A `--check` run first catches
    values-file validation errors before anything is applied.
 5. **Verify.** Create a sandbox (`openshell sandbox create ... -- sleep infinity`),
    then:
@@ -294,15 +291,14 @@ selection needs `allow_driver_config`, which stays disabled
    # expect: openshell-kata (or openshell-kata-remote)
    ```
 
-   Same check as agent-ops (`openshell-with-osc.md:114-122`) and the OSC
-   Sandbox verification (`docs-osc113-agent-sandbox.txt:564`). Optional:
+   Same check as the agent-ops guide and the OSC
+   Sandbox verification (Agent Sandbox doc). Optional:
    `openshell sandbox exec <sandbox> -- uname -r` for the guest kernel and the
-   DMI boundary check (`openshell-with-osc.md:125-145`). On RHEL nodes the guest
+   DMI boundary check (agent-ops guide). On RHEL nodes the guest
    can boot the same kernel build as the node (seen in our nested-virt test), so
    rely on the pod's `runtimeClassName` and the DMI check, not a differing
    `uname -r`. RuntimeClass changes
-   apply to *newly created* sandboxes only (`openshell-with-osc.md:95`,
-   `openshell-with-osc.md:209`).
+   apply to *newly created* sandboxes only (agent-ops guide).
 
 ### Running `kata` and `kata-remote` side by side
 
@@ -313,28 +309,27 @@ Two gateways, one per runtime, in separate namespaces (DESIGN decision 6):
   (`../operators/README.md`, "Apply order"): a bare-metal cluster runs `kata`,
   a cloud cluster runs `kata-remote`.
 - On a cluster where both classes exist (e.g. bare metal with the optional
-  `kata-nvidia-gpu` sibling, `docs-osc113-bare-metal.txt:971-979`), install a
+  `kata-nvidia-gpu` sibling, OSC bare-metal doc), install a
   second gateway in a different namespace with its own config file whose
   `gateway.values_files` points at the other overlay
   (`../config/values/kata-remote.yaml`) and whose `namespace` differs. Each
   gateway applies its default to the sandboxes it creates (Q1); both classes
   carry the shared approval label, so both gateways pass admission
-  (`openshell-with-osc.md:76-78`).
+  (agent-ops guide).
 
 ## Version notes (upstream HEAD vs chart 0.1.7 / 0.1.3)
 
 - The code citations are from upstream HEAD. Both shipped charts render
   `server.defaultRuntimeClassName` into the driver config the same way
-  (helm-chart-0.1.3 `values.yaml:376-381` / `templates/_helpers.tpl:543`;
-  helm-chart-0.1.7 `values.yaml:467-472` / `templates/_helpers.tpl:694`), and
+  (helm-chart-0.1.3 `values.yaml` / `templates/_helpers.tpl:543`;
+  helm-chart-0.1.7 `values.yaml` / `templates/_helpers.tpl:694`), and
   both default `resourceAdmission.enabled: true` with
-  `allowDriverConfig: false` (helm-chart-0.1.3 `values.yaml:411-418`; 0.1.7
-  `values.yaml:502-509`), so the Q1 behavior is expected to match. agent-ops
-  validated the label requirement empirically on chart 0.1.7
-  (`openshell-with-osc.md:9`, `openshell-with-osc.md:90`).
+  `allowDriverConfig: false` (helm-chart-0.1.3 and 0.1.7 `values.yaml`),
+  so the Q1 behavior is expected to match. The agent-ops
+  guide validated the label requirement empirically on chart 0.1.7.
 - Neither chart exposes a supervisor runtime-class values key (Q3), so the Q3
   consequence holds for both 0.1.3 and 0.1.7. If a future chart adds one, the
-  installer allowlist (`install.py:73-96`) would still need to grow first.
+  installer allowlist (`install.py`) would still need to grow first.
 - The resource-admission feature post-dates 0.1.0 (`upgrade/0-1-0.mdx:61`);
   every driver image this repo pins is newer (ODH `v0.1.7-rhaiv.0` interim,
   RHOAI 3.6 GA images), so the label check is active in both configurations.

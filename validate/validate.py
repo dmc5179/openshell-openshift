@@ -49,7 +49,7 @@ SANDBOX_CRD = "sandboxes.agents.x-k8s.io"
 SANDBOX_API_VERSION = "agents.x-k8s.io/v1beta1"
 # Chart 0.1.7 installs the gateway as StatefulSet `openshell` (pod
 # `openshell-0`) and the dashboard as Deployment `openshell-dashboard`
-# (live objects: tests/results/live-blockB1/A5-objects.txt:13,18-19).
+# (live objects observed in our testing (OpenShift 4.22, 2026-12)).
 GATEWAY_STATEFULSET = "openshell"
 DASHBOARD_DEPLOYMENT = "openshell-dashboard"
 # The supervisor container inside a supervisor pod (single-container pod;
@@ -74,15 +74,15 @@ MANAGED_BY_SELECTOR = "openshell.ai/managed-by=openshell"
 SUPERVISOR_COMPONENT_SELECTOR = "openshell.ai/component=supervisor"
 # The driver names Sandbox CRs and their workload pods `<workspace>--<name>`
 # (live: sandbox b2probe -> CR/pod default--b2probe,
-# tests/results/live-blockB1/B2-lifecycle.txt:46-48) and creates the
+# observed in our testing (OpenShift 4.22, 2026-12)) and creates the
 # workspace PVC as `workspace-<cr-name>`, labelled only
 # `agents.x-k8s.io/sandbox-name-hash=<hash>`
-# (tests/results/live-blockB1/B2-lifecycle.txt:25-30).
+# (observed in our testing (OpenShift 4.22, 2026-12)).
 DEFAULT_WORKSPACE = "default"
 # Egress-policy denials surface in supervisor logs with these markers;
 # NET:FAIL stays reserved for CA/SSRF failures and is the only FAIL signal
 # (live: denied egress logged NET:REFUSE/NET:OPEN [MED] DENIED lines and
-# zero NET:FAIL lines, tests/results/live-blockB1/B4-egress.txt:27-40).
+# zero NET:FAIL lines, observed in our testing (OpenShift 4.22, 2026-12)).
 POLICY_DENIAL_MARKERS = ("NET:REFUSE", "DENIED")
 MAX_POLICY_DENIAL_LINES = 5
 NO_CURL_DETAIL = (
@@ -224,7 +224,7 @@ def kget_json(args, context, *rest, namespace=True):
     """Run one `kubectl get` and return parsed JSON.
 
     `-o json` is always appended: kubectl's default output is the human
-    table, which json.loads cannot parse (live defect, O13 A5). Only
+    table, which json.loads cannot parse (seen live with 0.1.7). Only
     `kubectl get` calls belong here.
     """
     if not rest or rest[0] != "get":
@@ -308,7 +308,7 @@ def sandbox_cr_name(workspace, name):
     """Sandbox CRs and their workload pods are named `<workspace>--<name>`.
 
     Live: sandbox b2probe -> CR and pod default--b2probe
-    (tests/results/live-blockB1/B2-lifecycle.txt:46-48).
+    (observed in our testing (OpenShift 4.22, 2026-12)).
     """
     return f"{workspace}--{name}"
 
@@ -316,10 +316,11 @@ def sandbox_cr_name(workspace, name):
 def find_sandbox_pod(pod_items, sandbox_name, sandbox_uid=None):
     """The workload pod is named after the Sandbox CR, which the driver
     names `<workspace>--<name>` (live: sandbox b2probe -> CR and pod
-    default--b2probe, tests/results/live-blockB1/B2-lifecycle.txt:46-48);
+    default--b2probe, observed in our testing (OpenShift 4.22, 2026-12));
     fall back to the owner reference carrying the created Sandbox UID
     (verified live: pod default--b2probe2 is owned by Sandbox
-    default--b2probe2, tests/results/live-blockB1/B2-lifecycle.txt:23-24).
+    default--b2probe2, observed in our testing
+    (OpenShift 4.22, 2026-12)).
     Callers must pass the workspace-prefixed CR name, not the bare CLI name.
     """
     for pod in pod_items:
@@ -338,11 +339,12 @@ def supervisor_log_scan(args, context, limit, report):
 
     CA and SSRF failures surface only as a bare `NET:FAIL [LOW]` line in
     supervisor pod logs, so NET:FAIL lines are the failure signal
-    (FINDINGS.md 11b). `NET:REFUSE` and `DENIED` lines are egress-policy
+    (observed in our testing (OpenShift 4.22, 2026-12)). `NET:REFUSE` and
+    `DENIED` lines are egress-policy
     denials — the expected markers when a sandbox probes a blocked host —
     and are returned separately as informational findings; they are never
-    counted as NET:FAIL (live: tests/results/live-blockB1/B4-egress.txt:27-40,
-    where every denial logged `NET:REFUSE [MED] DENIED ...` or
+    counted as NET:FAIL (live: observed in our testing
+    (OpenShift 4.22, 2026-12), where every denial logged `NET:REFUSE [MED] DENIED ...` or
     `NET:OPEN [MED] DENIED ...` and zero lines were NET:FAIL). Only the
     matched diagnostic lines are kept; nothing else is printed.
     """
@@ -444,10 +446,11 @@ def curl_missing(proc):
     The live sandbox image (odh-openshell-sandbox, RHEL 9.8 minimal) ships
     no curl/openssl/python, so `sandbox exec -- /usr/bin/curl ...` exits 127
     with "/usr/bin/curl: No such file or directory"
-    (tests/results/live-blockB1/B3-ca-trust.txt:36-38). rc=127 says nothing
+    (observed in our testing (OpenShift 4.22, 2026-12)). rc=127 says nothing
     about TLS trust or egress policy — it must be reported SKIP, never a
     successful deny and never a FAIL (the live deny check "passed" on
-    rc=127 by coincidence, tests/results/live-blockB1/B4-egress.txt:14-19).
+    rc=127 by coincidence, observed in our testing
+    (OpenShift 4.22, 2026-12)).
     """
     return proc.returncode == 127
 
@@ -621,10 +624,10 @@ def cmd_lifecycle(args, report):
 
     # Fetch the Sandbox CR first: the workload pod is named after the CR
     # (`<workspace>--<name>`) and the CR UID drives the owner-reference
-    # fallback (O13 fix 2, defect 1: the bare CLI name never matched the
+    # fallback (an earlier version matched by the bare CLI name, which never matched the
     # workspace-prefixed pod and no UID was passed, so the SCC check could
-    # not find pod default--validate-o13; live evidence
-    # tests/results/live-blockB1/B2-lifecycle.txt:18-24).
+    # not find pod default--validate-o13; live evidence observed in our
+    # testing (OpenShift 4.22, 2026-12)).
     sandbox_uid = None
     try:
         cr = kget_json(args, context, "get", SANDBOX_CRD, cr_name)
@@ -670,9 +673,9 @@ def cmd_lifecycle(args, report):
 
     # The driver creates PVC `workspace-<cr-name>` labelled only
     # `agents.x-k8s.io/sandbox-name-hash=<hash>`, so check the PVC by name
-    # and require phase Bound (O13 fix 2, defect 2: the former
+    # and require phase Bound (an earlier version
     # openshell.ai/sandbox-attachable* label grep never matched live,
-    # tests/results/live-blockB1/B2-lifecycle.txt:25-30).
+    # observed in our testing (OpenShift 4.22, 2026-12)).
     proc = ktry(args, context, "get", "pvc", pvc_name, "-o", "json")
     if proc.returncode:
         detail = proc.stderr.strip()[:200] or "not found"
@@ -721,7 +724,7 @@ def cmd_egress(args, report):
     code, _ = probe_parts(proc.stdout)
     if curl_missing(proc):
         # Never count a missing curl as a successful deny (live false PASS,
-        # tests/results/live-blockB1/B4-egress.txt:14,17-19).
+        # observed in our testing (OpenShift 4.22, 2026-12)).
         report.skip("deny target unreachable from sandbox", NO_CURL_DETAIL)
     elif proc.returncode != 0:
         report.ok(
@@ -938,7 +941,7 @@ def cmd_leftovers(args, report):
         state = "PRESENT" if name in pool else "absent"
         report.info(f"{state}: {kind_name}/{name}")
 
-    report.info("teardown-list scan (repo/docs/security-review.md section 4); secrets are listed by name only")
+    report.info("teardown-list scan (docs/reference/security-review.md section 4); secrets are listed by name only")
 
     for name in ("openshell-certgen",):
         mark("serviceaccount", name, sas)

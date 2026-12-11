@@ -1,6 +1,6 @@
-# Keycloak design for OpenShell (O9)
+# Keycloak design for OpenShell
 
-Status: design by Claude, 2026-12-07. The worker implements it in this directory.
+Status: design, 2026-12-07.
 
 ## What the installer requires (contract)
 
@@ -46,4 +46,4 @@ From `installer/config-examples/config.example-rhoai-3.6-postgresql-keycloak.jso
    examples.
 7. **CA:** document how to get the CA that signs the Keycloak route (`ingress-ca.crt`) on OpenShift
    and how to verify the issuer with `curl --cacert`.
-8. **Not touched:** the shared demo cluster's Keycloak and its realms belong to other teams.
+8. **Not touched:** don't reconfigure a Keycloak or its realms that other teams already use.

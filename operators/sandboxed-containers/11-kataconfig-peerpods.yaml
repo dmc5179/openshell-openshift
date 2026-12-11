@@ -1,29 +1,29 @@
 ---
 # KataConfig for peer pods (cloud, AWS): installs the `kata-remote` runtime class.
-# Docs: docs-osc113-aws-peer-pods.txt:932-958 ("4.4. Create the KataConfig custom
-# resource"). Only one KataConfig per runtime; do not apply together with
-# 10-kataconfig-baremetal.yaml. Cloud deployments use kata-remote
-# (DESIGN.md decision 6; docs-osc113-agent-sandbox.txt:550).
+# Docs: OSC 1.13, "Deploying OpenShift sandboxed containers on AWS", section
+# 4.4 "Create the KataConfig custom resource". Only one KataConfig per
+# runtime; do not apply together with 10-kataconfig-baremetal.yaml. Cloud
+# deployments use kata-remote (docs/reference/design.md decision 6; Agent Sandbox 1.13 docs).
 #
 # Prerequisites before applying (AWS):
 # - Ports 15150 and 9000 open between worker security groups
-#   (docs-osc113-aws-peer-pods.txt:760-805).
-# - The peer-pods-cm ConfigMap created first (docs-osc113-aws-peer-pods.txt:860-915);
+#   (OSC 1.13 AWS guide).
+# - The peer-pods-cm ConfigMap created first (OSC 1.13 AWS guide);
 #   its keys are listed in repo/operators/README.md.
 # - On STS clusters, the ROLEARN env on the Subscription
 #   (repo/operators/sandboxed-containers/02-subscription.yaml).
 apiVersion: kataconfiguration.openshift.io/v1
 kind: KataConfig
 metadata:
-  # Name from the documented example (docs-osc113-aws-peer-pods.txt:945-947).
+  # Name from the documented example (OSC 1.13 AWS guide).
   name: example-kataconfig
 spec:
-  # Installs kata-remote, the peer-pods runtime (docs-osc113-aws-peer-pods.txt:949).
+  # Installs kata-remote, the peer-pods runtime (OSC 1.13 AWS guide).
   enablePeerPods: true
-  # Operator log level (docs-osc113-aws-peer-pods.txt:950).
+  # Operator log level (OSC 1.13 AWS guide).
   logLevel: info
   # Optional: install kata-remote only on labelled nodes; label example
-  # kata-remote: 'true' (docs-osc113-aws-peer-pods.txt:951-958). Keep commented
+  # kata-remote: 'true' (OSC 1.13 AWS guide). Keep commented
   # to target all worker nodes.
   # kataConfigPoolSelector:
   #   matchLabels:
