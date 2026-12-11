@@ -297,7 +297,10 @@ selection needs `allow_driver_config`, which stays disabled
    Same check as agent-ops (`openshell-with-osc.md:114-122`) and the OSC
    Sandbox verification (`docs-osc113-agent-sandbox.txt:564`). Optional:
    `openshell sandbox exec <sandbox> -- uname -r` for the guest kernel and the
-   DMI boundary check (`openshell-with-osc.md:125-145`). RuntimeClass changes
+   DMI boundary check (`openshell-with-osc.md:125-145`). On RHEL nodes the guest
+   can boot the same kernel build as the node (seen in our nested-virt test), so
+   rely on the pod's `runtimeClassName` and the DMI check, not a differing
+   `uname -r`. RuntimeClass changes
    apply to *newly created* sandboxes only (`openshell-with-osc.md:95`,
    `openshell-with-osc.md:209`).
 

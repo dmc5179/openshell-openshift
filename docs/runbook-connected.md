@@ -80,6 +80,9 @@ With Manual approval, approve the first InstallPlan per operator and wait for
   (ports 15150/9000 between worker security groups, IRSA or CCO credentials),
   then `oc apply -f sandboxed-containers/11-kataconfig-peerpods.yaml`
   (operators/README.md:26-28, operators/README.md:126-176).
+- AWS workers with nested virtualization (OSC "Amazon Web Services nested", Technology
+  Preview): dedicated MachineSet plus a per-instance EC2 CPU-option change — see
+  [runbook-kata-aws.md](runbook-kata-aws.md).
 
 **Warning:** creating the KataConfig CR reboots **all** selected worker nodes via
 MachineConfig — 10 to 60+ minutes — and deleting it reboots them again. Do not create it
