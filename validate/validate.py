@@ -39,6 +39,8 @@ cluster can never silently absorb the run.
 
 import argparse
 import json
+import re
+import shlex
 import subprocess
 import sys
 import time
@@ -61,7 +63,13 @@ NODE_READER_PREFIX = "openshell-node-reader-"
 SCC_ANNOTATION = "openshift.io/scc"
 RESTRICTED_V2 = "restricted-v2"
 KEY_PREFIX_PATTERN = "sk-oai-"
-DEFAULT_PLACEHOLDER = "openshell:resolve:env:OPENAI_API_KEY"
+# No default placeholder constant: the runtime injects a *revisioned*
+# placeholder (openshell:resolve:env:v<N>_...) into the sandbox's
+# OPENAI_API_KEY, and the unversioned string is rejected by the supervisor
+# with HTTP 500 credential_unavailable for endpoint-bound credentials
+# (upstream crates/openshell-core/src/secrets.rs:833-843). The maas probe
+# therefore expands $OPENAI_API_KEY inside the sandbox shell by default;
+# --placeholder is an explicit override only.
 MANAGED_BY_SELECTOR = "openshell.ai/managed-by=openshell"
 SUPERVISOR_COMPONENT_SELECTOR = "openshell.ai/component=supervisor"
 # The driver names Sandbox CRs and their workload pods `<workspace>--<name>`
@@ -393,6 +401,13 @@ def probe_parts(stdout):
     if lines and lines[-1].strip().isdigit():
         code = int(lines[-1].strip())
         return code, stdout[: stdout.rfind(lines[-1])]
+    # curl -w appends the code right after the response body. A single-line
+    # JSON body (no trailing newline, e.g. MaaS /v1/chat/completions) glues the
+    # code to the last body line, so no standalone digit line exists; match the
+    # trailing 3-digit code instead of failing the probe on formatting.
+    glued = re.search(r"(\d{3})\s*$", stdout)
+    if glued:
+        return int(glued.group(1)), stdout[: glued.start()]
     return None, stdout
 
 
@@ -778,8 +793,16 @@ def cmd_maas(args, report):
         }
     )
     # The sandbox client sends the placeholder credential; the supervisor
-    # rewrites it gateway-side, so the real key never enters the sandbox.
-    cmd = [
+    # rewrites it gateway-side, so the real key never enters the sandbox. The
+    # runtime injects a *revisioned* placeholder (openshell:resolve:env:v<N>_...)
+    # into the sandbox's OPENAI_API_KEY; the unversioned form is rejected by
+    # the supervisor with HTTP 500 credential_unavailable for endpoint-bound
+    # credentials (upstream crates/openshell-core/src/secrets.rs:833-843). By
+    # default the bearer is therefore expanded inside the sandbox shell from
+    # the sandbox's own $OPENAI_API_KEY, so the value never appears in argv or
+    # in any output; --placeholder overrides it. Neither the placeholder nor
+    # any key is ever printed.
+    exec_prefix = [
         args.openshell_bin,
         "sandbox",
         "exec",
@@ -787,20 +810,35 @@ def cmd_maas(args, report):
         args.sandbox,
         "--no-login-shell",
         "--",
-        args.curl_path,
-        "-sS",
-        "--max-time",
-        str(args.max_time),
-        "-H",
-        "content-type: application/json",
-        "-H",
-        f"authorization: Bearer {args.placeholder}",
-        "-d",
-        "@-",
-        "-w",
-        "%{http_code}\n",
-        args.maas_url,
     ]
+    if args.placeholder is not None:
+        cmd = [
+            *exec_prefix,
+            args.curl_path,
+            "-sS",
+            "--max-time",
+            str(args.max_time),
+            "-H",
+            "content-type: application/json",
+            "-H",
+            f"authorization: Bearer {args.placeholder}",
+            "-d",
+            "@-",
+            "-w",
+            "%{http_code}\n",
+            args.maas_url,
+        ]
+    else:
+        # The sandbox shell expands $OPENAI_API_KEY, so the placeholder value
+        # never leaves the sandbox.
+        script = (
+            f"exec {shlex.quote(args.curl_path)} -sS --max-time {args.max_time}"
+            ' -H "content-type: application/json"'
+            ' -H "authorization: Bearer $OPENAI_API_KEY"'
+            ' -d @- -w "%{http_code}\\n"'
+            f" {shlex.quote(args.maas_url)}"
+        )
+        cmd = [*exec_prefix, "/bin/sh", "-c", script]
     proc = sh(cmd, input=body, timeout=args.max_time + 60)
     if curl_missing(proc):
         report.skip("MaaS chat completion returned choices", NO_CURL_DETAIL)
@@ -1130,8 +1168,10 @@ def build_parser():
     )
     p.add_argument(
         "--placeholder",
-        default=DEFAULT_PLACEHOLDER,
-        help="placeholder credential the sandbox client is expected to send",
+        default=None,
+        help="override the bearer credential sent on the probe; by default the "
+        "probe reads the sandbox's own $OPENAI_API_KEY inside the sandbox shell "
+        "(the value is never printed)",
     )
     p.add_argument(
         "--scan-paths",

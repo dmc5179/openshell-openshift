@@ -185,7 +185,7 @@ inside it with `openshell sandbox exec -n NAME --no-login-shell -- curl ...`
 (exec usage: `docs/how-it-works/sandboxes/overview.mdx:326`, the
 `--no-login-shell` pattern for scripted checks:
 `docs/how-it-works/sandboxes/overview.mdx:381-384`; curl must be one of the
-policy-allowed binaries, as in `repo/providers/maas-profile.yaml:92`).
+policy-allowed binaries, as in `repo/providers/maas-profile.yaml:97`).
 
 - `--deny-url` (default `https://example.com`) must FAIL — a blocked
   connection is the expected outcome, because the workload pod gets
@@ -239,13 +239,18 @@ From an existing sandbox with the MaaS provider attached:
 
 1. sends a minimal chat completion with `curl -d @-` reading the JSON body
    from stdin (`POST /v1/chat/completions`, body-based routing per
-   `repo/providers/maas-profile.yaml:71-77`), with the placeholder
-   credential the client is expected to send
-   (`openshell:resolve:env:OPENAI_API_KEY`,
-   `repo/providers/maas-profile.yaml:41-45`); the supervisor rewrites the
-   placeholder gateway-side (`FINDINGS.md:272-273`), so the real key never
-   enters the sandbox. PASS requires exit 0, HTTP 2xx and a `choices` key
-   in the response body (the body itself is never printed).
+   `repo/providers/maas-profile.yaml:76-82`), with the bearer expanded inside
+   the sandbox shell from the sandbox's own `$OPENAI_API_KEY`: the runtime
+   injects a revisioned placeholder (`openshell:resolve:env:v<N>_...`) there
+   and the unversioned form `openshell:resolve:env:OPENAI_API_KEY` is
+   rejected by the supervisor with HTTP 500 `credential_unavailable` for
+   endpoint-bound credentials (`repo/providers/README.md` Q2,
+   `repo/providers/maas-profile.yaml:41-50`); `--placeholder` overrides the
+   bearer when needed. The supervisor rewrites the placeholder gateway-side
+   (`FINDINGS.md:272-273`), so the real key never enters the sandbox and no
+   placeholder or key value is ever printed. PASS requires exit 0, HTTP 2xx
+   and a `choices` key in the response body (the body itself is never
+   printed).
 2. scans the sandbox environment (`printenv`) and files
    (`--scan-paths`, default `/etc /tmp /root /home /workspace`) for the
    MaaS key prefix `sk-oai-`

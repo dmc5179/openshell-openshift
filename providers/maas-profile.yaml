@@ -39,9 +39,14 @@ credentials:
   - name: api_key
     description: MaaS API key (sk-oai-...), subscription-bound
     # The workload client reads this env var. Inside the sandbox it holds only
-    # the opaque placeholder openshell:resolve:env:OPENAI_API_KEY; the
-    # supervisor substitutes the real value on requests that the profile
-    # allows (inference-routing-rhoai.md:88-90, 132-141).
+    # an opaque placeholder, and the runtime injects a *revisioned* form
+    # (openshell:resolve:env:v<N>_...). The unversioned string
+    # openshell:resolve:env:OPENAI_API_KEY is rejected by the supervisor with
+    # HTTP 500 credential_unavailable for endpoint-bound credentials (upstream
+    # odh-openshell crates/openshell-core/src/secrets.rs:833-843), so clients
+    # must send the value of $OPENAI_API_KEY verbatim and never hard-code the
+    # placeholder. The supervisor substitutes the real value on requests that
+    # the profile allows (inference-routing-rhoai.md:88-90, 132-141).
     env_vars: [OPENAI_API_KEY]
     required: true
     auth_style: bearer

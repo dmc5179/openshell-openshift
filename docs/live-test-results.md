@@ -5,7 +5,8 @@ cluster (FIPS mode, OpenShift AI 3.5, external OIDC with Red Hat build of Keyclo
 Raw outputs stay out of this public repo; only facts are reproduced here. Dates:
 2026-12-08 (read-only block A, L-T1..L-T9, then batch 1: install, sandbox lifecycle, CA
 trust, quick egress) and 2026-12-10 (batch 2: full egress under an EgressFirewall, FIPS
-evidence, Keycloak client configuration, helm upgrade). All writes stayed inside one
+evidence, Keycloak client configuration, helm upgrade, MaaS provider end to end, installer
+authorization checks, a directly created Agent Sandbox CR). All writes stayed inside one
 dedicated test namespace.
 
 ## Setup under test
@@ -28,9 +29,8 @@ dedicated test namespace.
   `registry.access.redhat.com/ubi9/ubi@sha256:0101e9eef89921460f0a0d35d32eac85f4197b184b7bf110ef49692d48ca5b90`
   (UBI 9.9); the default ODH sandbox image ships no TLS client.
 - Not tested: Kata (the cluster has no sandboxed-containers operator and no `kata`
-  RuntimeClass, so `repo/kata/` stays design-only), MaaS end to end (L-T16), the
-  installer's authorization check (`installer/verify.py` needs a second test user), and the
-  air-gapped install (L-T24; no disconnected run).
+  RuntimeClass, so `repo/kata/` stays design-only) and the air-gapped install (L-T24; no
+  disconnected run).
 
 ## Results
 
@@ -46,8 +46,11 @@ dedicated test namespace.
 | L-T18 | Install posture checks | PASS | `--check` render clean; cluster-scoped render is exactly the node-reader ClusterRole/Binding pair; preflight passed with `--adopt-existing` (namespace was created by hand in batch 1); `validate.py status` 5 PASS before and after |
 | — | Helm upgrade of both releases under the EgressFirewall | PASS | Both releases went to revision 2 (deployed); the certgen hook Job completed under the EF deny-all (EF-05); workload pod UIDs unchanged (no pod-spec change); post-upgrade CLI status and sandbox console curl still work |
 | L-T14 | Dashboard browser login and CLI login (PKCE) | PASS | Dashboard: fresh browser login through the realm as the test admin, no errors, landed on Workspaces; sandbox shown Ready with its policy revision history (revisions 1 and 2, 2 active); logout and re-login worked. CLI: PKCE login on a loopback port (batch 1) |
-| L-T16 | MaaS end to end (chat completion + key hygiene) | Pending | Only TCP reachability from the supervisor to the MaaS gateway was proven; no model call and no API-key handling were exercised |
+| L-T16 | MaaS end to end (chat completion + key hygiene) | PASS | Provider registered via `providers/configure-maas-provider.sh` (dry-run and provider list/get show the credential name only, no key); from a UBI 9 sandbox with the provider attached, `GET /v1/models` 200 (served id `<served-model-id>`), chat completion 200 via `validate.py maas`, key scan 0 matches in sandbox env and files, bogus key 403, non-allowed host denied by policy; gateway at helm revision 2, so this also covers MaaS after the helm upgrade (L-T18 MaaS part) |
 | L-T19 | RHOAI dashboard lists OpenShell sandboxes | PASS (with a Developer Preview flag) | With the dashboard flags `agentOps` (+ `agentOpsDeploy`) on — default off; tested as a per-browser `devFeatureFlags` override, no cluster change — AI hub → Agents, project selected, lists the sandbox as `<workspace>--<name>`: resource type agent, workload status Ready, Sandbox "Sandboxed", framework blank. No Agents tab on the project page. After the test, `agentOps: true` was set in the shared `odh-dashboard-config` (backed up first), which turns the view on for all dashboard users — see runbook section 9.6 |
+| D1 | Installer authorization checks (`installer/verify.py`) | PASS (8/8) | No session and no token → 401 from the public API and the gateway; test admin token 200; ordinary test user token 200; admin 200 on both workspaces (platform admin); ordinary test user 200 on a member workspace and 403 on a non-member one; CLI cross-check agrees ("not a member of workspace"). Cleanup: member and both workspaces removed, token files deleted |
+| D2 | Keycloak client-configuration script fix, rerun live | PASS | The fixed script (`kcadm --config` after the subcommand; PEM CA via a temporary PKCS12 truststore passed with `KC_OPTS`) ran against Red Hat build of Keycloak 26.6.9 in a throwaway realm: dry-run, a creating run, then an idempotent rerun with no duplicate clients; the verification pass showed the expected clients (PKCE S256, audience mappers, role mappings); realm deleted afterwards |
+| D3 | Sandbox CR created directly through Agent Sandbox (no OpenShell labels) | PASS | A raw Sandbox CR was admitted and its pod Ready; the controller created no Service, PVC or NetworkPolicy for it; the OpenShell gateway ignored it (no reconcile or log lines for it); the dashboard AI hub → Agents view did NOT list it — only OpenShell-managed sandboxes appear; deleted afterwards, pod gone |
 
 ## Lessons
 
@@ -73,14 +76,26 @@ Details live in the runbook; only the one-line versions are repeated here.
 - Red Hat build of Keycloak 26.6 `kcadm` quirks: `--config` must come after the subcommand,
   and a PEM CA certificate needs a temporary PKCS12 truststore passed via `KC_OPTS`
   (`keycloak/configure-openshell-clients.sh`; `docs/runbook-connected.md` §3).
+- The runtime injects a revisioned credential placeholder
+  (`openshell:resolve:env:v<N>_...`) into the sandbox's `OPENAI_API_KEY`; the unversioned
+  form is rejected with HTTP 500 `credential_unavailable`, so clients send the value of
+  `$OPENAI_API_KEY` verbatim and never hard-code the placeholder
+  (`providers/README.md` Q2; `docs/runbook-connected.md` §7).
+- MaaS gateway pods can fail closed after a cluster resume: a pod whose Envoy did not load
+  the Kuadrant wasm plugin returns empty-body 503 on about half the requests — check each
+  MaaS gateway pod before MaaS tests (`docs/runbook-connected.md` §7).
+- CLI sign-in: a browser already signed in to the IdP silently reuses that session — use a
+  clean private window or add `prompt=login` to the auth URL; `openshell gateway login`
+  waits only 120 s for the callback (`docs/runbook-connected.md` §3, §8).
 
 ## Known gaps / not claimed
 
 - The gateway's own TLS (passthrough Route) is not restricted to FIPS algorithms: on the
   FIPS-mode cluster it still negotiates TLS 1.3 ChaCha20 and the X25519MLKEM768
   post-quantum group. Claim, evidence and customer guidance: `docs/fips.md` (§3, §4).
-- No MaaS run end to end: no chat completion, no API-key hygiene (L-T16 pending);
-  only supervisor → MaaS-gateway TCP reachability.
+- MaaS checks covered `GET /v1/models` and one minimal `POST /v1/chat/completions`
+  against a single served model; the `/v1/completions` path the profile also allows was
+  not exercised, and no streaming call was made.
 - Park/resume loses sandbox pods (CR and PVC survive; recreate the sandboxes) —
   `docs/runbook-connected.md` §9.5. Whether OpenShell or Agent Sandbox can reconcile this
   automatically is open.
@@ -89,5 +104,6 @@ Details live in the runbook; only the one-line versions are repeated here.
   store) plus the client-side contrast (the same host fails verification with the image's
   public-root bundle). A strict control needs a reinstall without
   `additionalCaConfigMapName`.
-- Authorization was not exercised live: `installer/verify.py` needs a second test user, and
-  the batch kubeconfig was cluster-admin, so least-privilege RBAC remains untested.
+- Least-privilege OpenShift RBAC for the operator kubeconfig remains untested: the
+  installer's `verify.py` authorization checks passed live (D1 row, 8/8), but the batch
+  kubeconfig was cluster-admin.

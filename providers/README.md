@@ -113,11 +113,16 @@ profile allows.**
   `openshell-credential-storage-key-encryption-key`
   (`src/odh-openshell/deploy/rhoai/install.py:33-35`, which notes the KEK
   secret is "reused by a `lookup` in the credential-storage template").
-- Inside the sandbox, the credential env var holds the placeholder
-  `openshell:resolve:env:OPENAI_API_KEY`, not the token — the guide has you
-  verify exactly that (`inference-routing-rhoai.md:132-141`), and the format
-  is defined in
+- Inside the sandbox, the credential env var holds a *revisioned* placeholder
+  (`openshell:resolve:env:v<N>_...`; observed live in the L-T16 run), not the
+  token — the guide has you verify the placeholder form
+  (`inference-routing-rhoai.md:132-141`), and the format is defined in
   `src/odh-openshell/crates/openshell-core/src/provider_credentials.rs:1619`.
+  Live correction (2026-12-10): the unversioned string
+  `openshell:resolve:env:OPENAI_API_KEY` is rejected by the supervisor with
+  HTTP 500 `credential_unavailable` for endpoint-bound credentials (upstream
+  `crates/openshell-core/src/secrets.rs:833-843`) — clients must send the
+  value of `$OPENAI_API_KEY` verbatim and never hard-code the placeholder.
 - The isolation contract is explicit in the credential snapshot code: "Only
   the prepared environment crosses an isolation boundary; resolver material
   remains in the supervisor" (`provider_credentials.rs:16-22`). Static

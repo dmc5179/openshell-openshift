@@ -198,6 +198,9 @@ gateway pod** before install, and the gateway must trust the issuer's CA via `oi
    access grants are off on the CLI client, so plan for at least one user with one of
    those roles and one interactive browser login: the installer's next steps run
    `openshell gateway add --oidc-issuer ...`, which opens a browser (FINDINGS.md:466-469).
+   CLI sign-in gotcha (live): a browser already signed in to the IdP silently reuses that
+   session for the callback — to actually exercise the sign-in, use a clean private window
+   or add `prompt=login` to the auth URL (FINDINGS.md:714-720).
 
 **Check:** the `curl` above prints exactly `https://keycloak.apps.example.com/realms/openshell`
 — `oidc.issuer` must match this string exactly (keycloak/README.md:176-177). Map every
@@ -343,8 +346,8 @@ ownership label before installing.
 
 1. **Token:** MaaS accepts only API keys with the `sk-oai-` prefix; create one in the RHOAI
    dashboard (Gen AI studio → API keys; plaintext shown once) and save it into a 0600 file
-   under `secrets/` (providers/README.md:229-247). Key lifetime is chosen at creation and
-   capped by the tenant (providers/README.md:248-251).
+   under `secrets/` (providers/README.md:234-252). Key lifetime is chosen at creation and
+   capped by the tenant (providers/README.md:253-256).
 2. **Register the provider** against the gateway with the OpenShell CLI:
 
    ```shell
@@ -353,7 +356,7 @@ ownership label before installing.
    MAAS_TOKEN_FILE=secrets/maas-token.txt providers/configure-maas-provider.sh
    ```
 
-   The token is passed via env only, never argv (providers/README.md:243-244;
+   The token is passed via env only, never argv (providers/README.md:248-249;
    docs/security-review.md:136). The profile pins the MaaS host
    (`maas.apps.example.com` placeholder) and the `/v1/models`, `/v1/chat/completions`
    L7 allowlist (providers/README.md:60-65, network/README.md:149-152).
@@ -362,12 +365,19 @@ ownership label before installing.
    endpoint needs `allowed_ips`, or the supervisor's SSRF guard drops the connection and
    the only symptom is a bare `NET:FAIL [LOW]` in the supervisor log
    (config/README.md:154-158, docs/security-review.md:152, network/README.md:166-172).
-4. **Attach at sandbox create** (providers/README.md:293-299):
+4. **Attach at sandbox create** (providers/README.md:298-304):
 
    ```shell
    openshell sandbox create --name <sandbox> --from <workload-image> --provider maas \
      --env "OPENAI_BASE_URL=https://maas.apps.example.com/v1" -- sleep infinity
    ```
+
+   The sandbox's `OPENAI_API_KEY` holds a *revisioned* placeholder
+   (`openshell:resolve:env:v<N>_...`); the unversioned
+   `openshell:resolve:env:OPENAI_API_KEY` is rejected by the supervisor with HTTP 500
+   `credential_unavailable` for endpoint-bound credentials, so clients send the value of
+   `$OPENAI_API_KEY` verbatim and never hard-code a placeholder
+   (providers/README.md:116-125, FINDINGS.md:799-802).
 
 5. **Policy mechanics (live findings).** Attach the policy at `sandbox create --policy`:
    `policy set` cannot replace the default filesystem policy on a live sandbox
@@ -378,8 +388,17 @@ ownership label before installing.
    accept only TLS (FINDINGS.md:534).
 
 **Check:** `validate.py maas` sends a minimal chat completion from inside a sandbox and
-verifies the real key never enters it (placeholder-rewrite; key prefix scan), see
-validate/README.md:149-175 and the command at validate/README.md:168-172.
+verifies the real key never enters it (placeholder-rewrite; key prefix scan). The probe
+reads the bearer from the sandbox's own `$OPENAI_API_KEY` inside the sandbox shell — pass
+`--placeholder` only to override, never a hard-coded placeholder — see
+validate/README.md:236-272 and the command at validate/README.md:264-268.
+
+**Before MaaS tests after a cluster resume:** check every MaaS gateway pod individually
+(port-forward to each pod) before running MaaS tests. After a power cycle, a MaaS gateway
+pod's Envoy can fail to load the Kuadrant wasm plugin and never retry; the plugin fails
+closed, so every request on that pod — about half the traffic through the route, inference
+included — gets an empty-body HTTP 503 (`wasm_fail_stream`), unrelated to OpenShell.
+Deleting the pod reloads the plugin (FINDINGS.md:776-789).
 
 ---
 
@@ -400,13 +419,13 @@ python validate/validate.py egress --namespace openshell-team --yes --sandbox <s
 
 Sources: `status` (validate/README.md:31-72), `lifecycle` (validate/README.md:74-105),
 `ca-trust` (validate/README.md:130-147), `egress` (validate/README.md:107-128),
-`maas` (validate/README.md:149-175). The script never reads Secret contents; exit codes:
+`maas` (validate/README.md:236-272). The script never reads Secret contents; exit codes:
 0 pass, 1 any FAIL, 2 write subcommand without `--yes` (validate/README.md:12-14,
 validate/README.md:25-27).
 
 **Sandbox image needs a TLS client.** The default ODH sandbox image has no curl, openssl
 or python (FINDINGS.md:523), so `ca-trust`, `egress` and `maas` probes exit 127 and the
-validator reports SKIP with a `--from` hint (validate/README.md:278-294). For HTTPS
+validator reports SKIP with a `--from` hint (validate/README.md:315-337). For HTTPS
 checks create the probe sandbox from an image with curl — UBI 9 worked live, pulled by
 the cluster itself (FINDINGS.md:556-557, 572):
 
@@ -418,7 +437,7 @@ openshell sandbox create --name <probe> \
 
 (The verified UBI 9.9 digest has no `/usr/bin/curl.minimal`; listing it in the policy is
 harmless, FINDINGS.md:576. Remember to allow the image's curl path in the policy,
-validate/README.md:305-306.)
+validate/README.md:343-344.)
 
 Then the installer's own read-only gateway authorization check
 (`--namespace`, `--dashboard-url`, `--allowed-workspace`, `--denied-workspace`,
@@ -431,7 +450,10 @@ SSRF problem — go to step 9.4 (validate/README.md:45-55).
 
 **CLI sessions expire.** In the live run a CLI token stopped working after a few hours
 (`invalid_grant: Token is not active`); re-run `openshell gateway login` before
-continuing a long test run (FINDINGS.md:550-551).
+continuing a long test run (FINDINGS.md:550-551). `gateway login` waits only 120 s for
+the callback, and a browser already signed in to the IdP silently reuses that session —
+use a clean private window or add `prompt=login` to the auth URL to force the login form
+(FINDINGS.md:714-720).
 
 ---
 
@@ -451,8 +473,8 @@ Create a new key in MaaS, then re-register it on the existing provider:
 `MAAS_TOKEN_FILE=... providers/configure-maas-provider.sh --rotate` (runs
 `openshell provider update maas --credential OPENAI_API_KEY --wait`), then restart
 long-running agent processes in affected sandboxes so they pick up the new placeholder
-revision (providers/README.md:252-258). Revocation is permanent and per key
-(providers/README.md:259-262).
+revision (providers/README.md:257-263). Revocation is permanent and per key
+(providers/README.md:264-267).
 
 ### 9.3 Upgrades
 
@@ -476,7 +498,7 @@ supervisor/sandbox images — and, per 9.1, their CA — until they are recreate
 | Sandbox egress returns EIO / broker panic | Egress broker panic on RHCOS 5.14 kernels affected chart/images 0.1.10 only; fixed upstream in 0.1.11. Our pins (0.1.7 interim, 0.1.3 target) are unaffected — never pin 0.1.10/0.1.10-rhaiv.* | FINDINGS.md:248-252, network/README.md:242-243 |
 | Sandbox CRs exist but pods are gone | Happens after a cluster restart or park/resume: Sandbox CRs and workspace PVCs survive but the workload and supervisor pods do not come back; recreate the sandboxes — see 9.5 | FINDINGS.md:409, 596-602, validate/README.md:61-64 |
 | In-sandbox TLS client fails with "self-signed certificate in certificate chain" | The tool is using its own CA bundle (Python certifi, Java truststore) while the supervisor re-terminates TLS; point it at `SSL_CERT_FILE` (`/run/openshell-supervisor-ca/material/ca-bundle.crt`) instead | FINDINGS.md:561, 573-575 |
-| `ca-trust`/`egress`/`maas` report SKIP (rc 127) | The sandbox image has no curl; recreate the probe sandbox from an image with curl via `sandbox create --from` (e.g. UBI 9 by digest, step 8) | FINDINGS.md:523, 538, 542, 572; validate/README.md:278-294 |
+| `ca-trust`/`egress`/`maas` report SKIP (rc 127) | The sandbox image has no curl; recreate the probe sandbox from an image with curl via `sandbox create --from` (e.g. UBI 9 by digest, step 8) | FINDINGS.md:523, 538, 542, 572; validate/README.md:315-337 |
 | Gateway logs 429 "storage is (re)initializing" / watch "resourceVersion too old" during API-server rollouts | Transient driver warnings on clusters where DWO 1.1.1 / Dev Spaces front every exec (including sandbox exec) with a validate-exec webhook (`failurePolicy: Fail`, no selector); they clear by themselves — no action, and no OIDC/JWKS errors | FINDINGS.md:547-550 |
 | First sandbox create fails with `Error 127` | Supervisor/sandbox images still pulling on the node; retry | installer/UPSTREAM-README.md:700 |
 | `ImagePullBackOff` | Mirror/IDMS/digest/pull-secret checks (air-gap: docs/runbook-airgapped.md) | installer/UPSTREAM-README.md:699 |

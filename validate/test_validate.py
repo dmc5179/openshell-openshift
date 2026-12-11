@@ -709,6 +709,27 @@ class CaTrustTests(ValidateCase):
         self.assertIn("1 new policy-denial line(s)", out)
 
 
+class ProbePartsTests(unittest.TestCase):
+    """probe_parts splits `curl -w '%{http_code}\\n'` output into
+    (http_code, body). The glued-code fallback was added after a live MaaS
+    run where curl appended the code directly to a single-line JSON body (no
+    trailing newline), so no standalone digit line existed."""
+
+    def test_glued_code_on_one_line_json_body(self):
+        code, body = validate.probe_parts('{"choices":[]}200')
+        self.assertEqual((code, body), (200, '{"choices":[]}'))
+
+    def test_normal_multiline_case_still_works(self):
+        code, body = validate.probe_parts('{"choices": []}\n200\n')
+        self.assertEqual((code, body), (200, '{"choices": []}\n'))
+
+    def test_body_ending_in_digits_with_separate_code_line_takes_the_code_line(self):
+        """A body whose last line ends in digits (here even containing the
+        code as a substring) must not shadow the separate code line."""
+        code, body = validate.probe_parts("count: 200\n200\n")
+        self.assertEqual((code, body), (200, "count: 200\n"))
+
+
 class MaasTests(ValidateCase):
     CHAT_RESPONSE = '{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}\n200\n'
 
@@ -718,17 +739,23 @@ class MaasTests(ValidateCase):
             route(openshell("sandbox", "get", "team-a", "--output", "json")),
             (sandbox_json_ready("team-a"), 0),
         )
-        # The /bin/sh scan route has the longer prefix and must win over the
-        # generic exec route, so register it first.
-        router.on(
-            route(
-                openshell(
-                    "sandbox", "exec", "-n", "team-a", "--no-login-shell", "--", "/bin/sh", "-c"
-                )
-            ),
-            env_scan,
-            file_scan,
-        )
+        # In-sandbox /bin/sh -c probes (env scan, file scan, and the default
+        # chat probe, which now runs curl through the sandbox shell so that
+        # $OPENAI_API_KEY is expanded in-sandbox) are told apart by the first
+        # word of the script. Register them before the generic exec route.
+        def sh_probe(first_word):
+            base = openshell(
+                "sandbox", "exec", "-n", "team-a", "--no-login-shell", "--", "/bin/sh", "-c"
+            )
+            return lambda cmd: (
+                tuple(cmd[: len(base)]) == tuple(base)
+                and cmd[len(base)].split()[:1] == [first_word]
+            )
+
+        router.on(sh_probe("printenv"), env_scan)
+        router.on(sh_probe("grep"), file_scan)
+        # Generic exec route: the direct-argv chat probe (--placeholder
+        # override path) and the fallback for any other in-sandbox probe.
         router.on(
             route(openshell("sandbox", "exec", "-n", "team-a", "--no-login-shell", "--")),
             chat or (self.CHAT_RESPONSE, 0),
@@ -761,6 +788,47 @@ class MaasTests(ValidateCase):
         self.assertIn("SKIP: MaaS chat completion returned choices", out)
         self.assertIn("sandbox image has no curl", out)
         self.assertIn("PASS: no real provider key inside sandbox", out)
+
+    def test_maas_probe_defaults_to_sandbox_openai_api_key(self):
+        """Default: the bearer is expanded inside the sandbox shell from the
+        sandbox's own $OPENAI_API_KEY (the runtime injects a revisioned
+        placeholder there); the probe command carries no hard-coded
+        placeholder and prints no value."""
+        code, out, _, mocked = self.run_maas(self.maas_router())
+        self.assertEqual(code, 0)
+        probes = [
+            call.args[0]
+            for call in mocked.call_args_list
+            if "exec" in call.args[0]
+            and any("authorization" in str(part) for part in call.args[0])
+        ]
+        self.assertEqual(len(probes), 1)
+        cmd = probes[0]
+        self.assertIn("/bin/sh", cmd)
+        self.assertIn("Bearer $OPENAI_API_KEY", cmd[-1])
+        self.assertNotIn("openshell:resolve:env:", cmd[-1])
+        self.assertNotIn("Bearer $OPENAI_API_KEY", out)
+
+    def test_maas_probe_placeholder_override_is_used_verbatim(self):
+        """--placeholder overrides the in-sandbox $OPENAI_API_KEY expansion:
+        the given value rides on the authorization header of the direct curl
+        argv (no shell wrapper) and is never printed."""
+        override = "openshell:resolve:env:v3_abc123"
+        code, out, _, mocked = self.run_maas(
+            self.maas_router(), extra=("--placeholder", override)
+        )
+        self.assertEqual(code, 0)
+        probes = [
+            call.args[0]
+            for call in mocked.call_args_list
+            if f"authorization: Bearer {override}" in call.args[0]
+        ]
+        self.assertEqual(len(probes), 1)
+        cmd = probes[0]
+        self.assertNotIn("/bin/sh", cmd)
+        header_index = cmd.index(f"authorization: Bearer {override}")
+        self.assertEqual(cmd[header_index - 1], "-H")
+        self.assertNotIn(override, out)
 
     def test_maas_key_found_fails_without_printing_the_key(self):
         leaked = "sk-oai-supersecretvalue123"
