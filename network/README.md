@@ -170,8 +170,8 @@ openshell sandbox create --name <name> --policy ./openshell-policy-example.yaml
 without a policy the sandbox falls back to the image policy or the restrictive default.) The gateway only carries
 `policy_validation_failure_mode = "fail_closed"` (the rendered 0.1.7 chart); at
 chart 0.1.7 the rules used here (host/port/protocol/access + `allowed_ips`) are core schema, and
-the exact file shape is proven live on the 0.1.7 images once reformatted as noted under
-Open questions (Results, step 5).
+the file's shape (one YAML document, `version: 1`, canonical `/usr/bin/...` paths) is the one
+that loaded live on the 0.1.7 images.
 
 `allowed_ips` (commented in the file): needed only when the MaaS host resolves to a private
 address — otherwise the SSRF guard drops the connection and the supervisor log shows a bare
@@ -223,9 +223,8 @@ plan and results are in [docs/reference/live-test-results.md](../docs/reference/
 1. **Answered (live test, 2026-12):** 0.1.7 accepts the policy verbatim — no schema drift —
    once the file is **one YAML document (no leading `---`) with `version: 1` and canonical
    `/usr/bin/...` binary paths** (observed in our testing, OpenShift 4.22, 2026-12; live
-   supervisor logged `Acknowledged initial policy revision as loaded`). No EF change was needed. Note: the shipped
-   `openshell-policy-example.yaml` predates this finding (leading `---` comment block, no
-   `version: 1`) — reformat it to that shape before first use.
+   supervisor logged `Acknowledged initial policy revision as loaded`). No EF change was needed. The shipped
+   `openshell-policy-example.yaml` is in that shape.
 2. Is the `openshift-monitoring` Prometheus pod label exactly `app.kubernetes.io/name:
    prometheus` on 4.22 (standard, but unverified offline)? Check once live before relying on
    GI-04. **Still open:** in our test nothing scraped the namespace

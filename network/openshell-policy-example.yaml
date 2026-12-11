@@ -1,4 +1,4 @@
----
+# yamllint disable rule:document-start
 # OpenShell sandbox network policy - allow only the MaaS host on 443.
 #
 # Layer: per-sandbox, L7, enforced by the supervisor's egress broker inside the sandbox.
@@ -27,7 +27,9 @@
 # Live-cluster note (2026-12-08): the MaaS host resolves to public AWS ELB IPs, so the plain
 # host rule below is enough and allowed_ips stays commented (observed in our testing,
 # OpenShift 4.22, 2026-12).
----
+# Format required by 0.1.7 (verified live): one YAML document (no leading ---),
+# version: 1, and canonical /usr/bin/... binary paths (/bin is a symlink on UBI 9).
+version: 1
 network_policies:
   maas_api:
     # Only the model API host, HTTPS only. MaaS is served via a Gateway API listener behind
