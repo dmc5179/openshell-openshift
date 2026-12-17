@@ -4,6 +4,10 @@ Technology Preview procedure for running OpenShell sandboxes on the `kata` runti
 OSC 1.13) on an AWS OpenShift 4.22 cluster, using **nested virtualization on a virtual EC2 instance** — not peer pods,
 not physical bare metal. Companion to [runbook-connected.md](runbook-connected.md) §1.3 and [../kata/README.md](../kata/README.md).
 
+**Ready-to-apply files:** [../kata/aws-nested/](../kata/aws-nested/README.md) (MachineSet generator, OSC Subscription,
+KataConfig, RuntimeClass). Also tested with OSC 1.14.0 (2026-12-16, antigravity-sandbox modes 3 and 4); on 1.14.0 raise the
+operator controller memory limit (§5).
+
 Facts cite the Red Hat OpenShift sandboxed containers 1.13 documentation by title and section (the
 *Deploying OpenShift sandboxed containers on bare-metal servers*, *Deploying OpenShift sandboxed containers on AWS*
 and *Deploying Red Hat build of Agent Sandbox* guides). AWS facts cite docs.aws.amazon.com by URL; anything
@@ -154,6 +158,13 @@ oc get csv -n openshift-sandboxed-containers-operator -w   # expect Succeeded
 Expected: one InstallPlan for OSC 1.13.1; CSV `Succeeded` within minutes (observed in our test (OpenShift 4.22, OSC 1.13.1,
 2026-12): approved → Succeeded in 16 s). **Never approve other pending InstallPlans** in the namespace — our test run left
 8 other pending plans untouched.
+> **OSC 1.14.0: raise the controller memory limit.** On a 9-node cluster with RHOAI, Dev Spaces and GPU operators, the
+> 1.14.0 controller-manager was OOMKilled at its default 256Mi limit right after leader election; the KataConfig never
+> reconciled and its status stayed empty (antigravity-sandbox, 2026-12-16). `spec.config.resources` on the Subscription
+> with a 1Gi limit fixed it (steady state ~465Mi with ~1,200 ClusterServiceVersions). Memory grows with the cluster-wide
+> CSV count; ~6,000 CSVs have needed 4Gi. [../kata/aws-nested/osc-subscription.yaml](../kata/aws-nested/osc-subscription.yaml)
+> carries the override.
+
 Why `Manual`: KataConfig rollouts reboot nodes, so a human must see each upgrade; the OSC 1.13 AWS doc's subscription example
 also sets `installPlanApproval: Manual` (recommended there for STS deployments; OSC 1.13, *Deploying OpenShift sandboxed
 containers on AWS*, §3.3 "Install the OpenShift sandboxed containers Operator").
@@ -239,6 +250,11 @@ scheduling:
   nodeSelector: { feature.node.kubernetes.io/runtime.kata: "true" }   # set by §6
   tolerations: [ { key: kata, operator: Equal, value: "true", effect: NoSchedule } ]
 ```
+
+The file in [../kata/aws-nested/runtimeclass-openshell-kata.yaml](../kata/aws-nested/runtimeclass-openshell-kata.yaml)
+differs in two tested ways: it selects the node by the pool label `openshell.example/kata: "true"` (set by the
+MachineSet, so it doesn't depend on the eligibility label), and its overhead is 250m/350Mi, copied from the operator's
+`kata` class on OSC 1.14.0. Re-sync the overhead after operator upgrades (`oc get runtimeclass kata -o jsonpath='{.overhead}'`).
 
 Apply **after** the KataConfig completes (ordering: `../kata/README.md` "Steps, in order"), then point the gateway at it via
 the installer values overlay (`server.defaultRuntimeClassName: openshell-kata`, `../config/values/kata.yaml`; installer

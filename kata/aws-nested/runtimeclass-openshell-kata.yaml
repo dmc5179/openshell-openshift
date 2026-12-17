@@ -1,0 +1,34 @@
+---
+# Our own RuntimeClass for Kata sandboxes on the dedicated node
+# (docs/runbook-kata-aws.md §8; why not the operator's `kata` class:
+# kata/README.md Q2). Apply after the KataConfig rollout finishes.
+#
+# Works for both OpenShell sandboxes (gateway-wide default via
+# config/values/kata.yaml) and plain Agent Sandbox pods
+# (podTemplate.spec.runtimeClassName: openshell-kata).
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: openshell-kata
+  labels:
+    # OpenShell resource admission rejects any RuntimeClass without this label
+    # (kata/README.md Q1). Harmless for non-OpenShell pods.
+    openshell.ai/sandbox-attachable: "true"
+handler: kata
+# Copied from the operator-created `kata` class on OSC 1.14.0 (2026-12). The
+# OSC 1.13 bare-metal doc shows 500m/500Mi. Re-sync after operator upgrades:
+#   oc get runtimeclass kata -o jsonpath='{.overhead}'
+overhead:
+  podFixed:
+    memory: "350Mi"
+    cpu: "250m"
+# Land only on the dedicated Kata node, and tolerate its taint. OpenShell 0.1.7
+# has no sandbox-pod toleration knob, so the class carries the toleration.
+scheduling:
+  nodeSelector:
+    openshell.example/kata: "true"
+  tolerations:
+    - key: kata
+      operator: Equal
+      value: "true"
+      effect: NoSchedule

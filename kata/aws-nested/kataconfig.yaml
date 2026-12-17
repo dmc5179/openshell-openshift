@@ -1,0 +1,20 @@
+---
+# KataConfig for plain `kata` (not peer pods) on the dedicated nested-virt node
+# (docs/runbook-kata-aws.md §6). OSC creates and manages its own
+# MachineConfigPool `kata-oc` for the selected node: do not create one yourself
+# (runbook §7). Only the labelled node receives the payload and reboots (once).
+apiVersion: kataconfiguration.openshift.io/v1
+kind: KataConfig
+metadata:
+  name: example-kataconfig
+spec:
+  enablePeerPods: false
+  # Requires feature.node.kubernetes.io/runtime.kata=true on the node. NFD did
+  # not set it on our clusters: label the known-eligible node by hand first.
+  # Before deleting the last Kata node, patch this to false (runbook §9
+  # cleanup), or the KataConfig finalizer hangs.
+  checkNodeEligibility: true
+  kataConfigPoolSelector:
+    matchLabels:
+      # Pool label set by make-machineset-kata.sh (the MachineSet template).
+      openshell.example/kata: "true"

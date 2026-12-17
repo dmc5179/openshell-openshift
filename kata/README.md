@@ -6,6 +6,11 @@ Companion files: `openshell-kata.yaml` (bare metal), `openshell-kata-remote.yaml
 (cloud peer pods), `../config/values/kata.yaml` and `../config/values/kata-remote.yaml`
 (installer values overlays). DESIGN decisions 4, 5 and 6 apply.
 
+**AWS nested virtualization (tested):** use [aws-nested/](aws-nested/README.md). Its
+RuntimeClass `openshell-kata` selects the dedicated node by the pool label
+`openshell.example/kata=true` and tolerates the taint `kata=true:NoSchedule`;
+`openshell-kata.yaml` here is the bare-metal variant (all eligible nodes).
+
 Sources (short name used in citations below -> full reference):
 
 - `install.py` -> `installer/install.py` (vendored, unmodified)

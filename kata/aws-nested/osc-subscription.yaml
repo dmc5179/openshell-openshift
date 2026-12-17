@@ -1,0 +1,53 @@
+---
+# OpenShift sandboxed containers (OSC) operator: namespace, OperatorGroup and
+# Subscription in one file, for the AWS nested-virtualization path
+# (docs/runbook-kata-aws.md §5). Same objects as operators/sandboxed-containers/
+# 00-02, plus the controller memory override below.
+#
+# Tested: OSC 1.13.1 (our K4 run) and OSC 1.14.0 (antigravity-sandbox modes 3
+# and 4), both on OpenShift 4.22 FIPS on AWS, 2026-12. Set startingCSV to the
+# release you approved.
+apiVersion: v1
+kind: Namespace
+metadata:
+  # No workloads in the operator namespace (OSC bare-metal guide).
+  name: openshift-sandboxed-containers-operator
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: sandboxed-containers-operator-group
+  namespace: openshift-sandboxed-containers-operator
+spec:
+  targetNamespaces:
+    - openshift-sandboxed-containers-operator
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: sandboxed-containers-operator
+  namespace: openshift-sandboxed-containers-operator
+spec:
+  channel: stable
+  # Manual: a KataConfig rollout reboots nodes, so a person approves each
+  # InstallPlan by name after checking it lists only the OSC CSV.
+  installPlanApproval: Manual
+  name: sandboxed-containers-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  startingCSV: sandboxed-containers-operator.v1.14.0
+  # Controller memory. The OSC 1.14.0 controller-manager was OOMKilled at its
+  # default 256Mi limit right after leader election on a 9-node cluster with
+  # RHOAI, Dev Spaces and GPU operators: the KataConfig never reconciled and its
+  # status stayed empty. A 1Gi limit fixed it (steady state ~465Mi with ~1,200
+  # ClusterServiceVersions). Memory grows with the cluster-wide CSV count;
+  # clusters with ~6,000 CSVs have needed 4Gi. Size the limit to your cluster
+  # (oc get csv -A --no-headers | wc -l). OLM applies this to the Deployment.
+  config:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 1Gi
