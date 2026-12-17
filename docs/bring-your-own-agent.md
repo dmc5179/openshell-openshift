@@ -1,7 +1,8 @@
 # Bring your own agent image
 
-> **DRAFT, not yet live-tested as a whole.** Individual statements below are
-> tagged as observed in this repository's tests or read from source/docs.
+> **Live-tested on OpenShell 0.1.7 (December 2026)** for the policy load,
+> Landlock, exec, CA and provider behaviour marked **Observed**. Other
+> statements are tagged as read from source or docs.
 > Upstream source citations refer to https://github.com/opendatahub-io/openshell at tag v0.1.11-rhaiv.1;
 > "our live tests" are the 0.1.7 runs summarized in [live test results](reference/live-test-results.md).
 
@@ -33,6 +34,13 @@ does not need to modify `/usr/local`, `/etc/passwd`, or another image layer.
 (our live tests); the OpenShell process schema rejects UID 0
 (`upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:90-100`).
 
+Every executable the agent runs must sit under a `read_only` path in the
+policy. Landlock denies exec outside those paths even when the file mode allows
+it and `ls -l` still works: an agent binary under `/opt` failed with
+`Permission denied` under the default policy. Install under `/usr/local`, or add
+the exact directory (for example `/opt/<agent>`, not `/opt`) to `read_only` when
+you create the sandbox. **Observed:** our live tests.
+
 Include at least one TLS client such as curl, OpenSSL, or Python if you want the
 repository validator's CA-trust, egress, and model-service probes. A missing
 client returns 127 and those probes report `SKIP`. **Observed:**
@@ -44,19 +52,38 @@ Start from `../network/openshell-policy-full-example.yaml`. Keep one YAML
 document, omit a leading `---`, and set `version: 1`. **Observed:**
 our live tests.
 
-The example includes filesystem, Landlock, process, and network sections. Its
-filesystem, Landlock, and process fields come from the 0.1.11 source checkout
-and are marked `UNVERIFIED on 0.1.7`; test them before production use.
-**Doc/source-read:**
-`upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:18-35` and
-`upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:39-105`.
+The example includes filesystem, Landlock, process, and network sections. On
+0.1.7 it loads at create time as written. **Observed:** our live tests.
+
+- `landlock.compatibility: hard_requirement` is accepted. Use it: the default
+  `best_effort` starts the sandbox without Landlock on a kernel that lacks it.
+- A `read_only` path that does not exist in the image (such as `/app` on UBI)
+  does not block startup.
+- `process: {}` is accepted but not stored; `policy get --full` shows no
+  `process` key.
+- The supervisor stores a second revision that appends its baseline
+  (`/var/log` read-only). `policy list` shows revision 1 as your file and
+  revision 2 as loaded.
+
+Field definitions: `upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:18-105`.
 
 Attach the policy when you create the sandbox. `policy set` can update live
 network policy, but it cannot replace the static filesystem or process policy
-of a running sandbox. Recreate the sandbox for those changes. **Observed:**
+of a running sandbox. Recreate the sandbox for those changes. On 0.1.7 a
+`policy set` that adds a filesystem path reports the new version as `Loaded`,
+yet new `sandbox exec` sessions still get the old Landlock rules. Do not take
+`Loaded` as proof for filesystem changes. **Observed:** our live tests and
 `docs/reference/live-test-results.md:59-67`; **doc/source-read:** startup versus
 live fields are listed at
 `upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:26-37`.
+
+To change the binaries of an existing network rule, use two `policy update`
+calls: `--remove-rule <name>`, then `--add-endpoint ... --rule-name <name>`
+with the new `--binary` list. Calling `--add-endpoint` again with the same rule
+name merges binaries into the rule; it never removes one. Putting
+`--remove-rule` and `--add-endpoint` for the same name in one call leaves the
+rule deleted. Between the two calls, traffic for that rule is denied (fail
+closed). **Observed:** our live tests.
 
 ## 3. Identify every network-opening executable
 
@@ -76,6 +103,12 @@ ls -l /proc/<pid>/exe
 ss -tnp
 readlink -f /proc/<pid>/exe
 ```
+
+A launcher script counts as its interpreter, and `exec` replaces it: a
+`/usr/local/bin/<agent>` bash wrapper that ends in
+`exec /opt/<agent>/<binary>` needs the `/opt/<agent>/<binary>` path in
+`binaries` and its directory in `read_only`. Read the wrapper before writing
+the rule. **Observed:** our live tests.
 
 Then narrow `binaries` to the paths you observed. The policy schema matches the
 real executable, including an interpreter for scripts. **Doc/source-read:**
@@ -106,8 +139,9 @@ explicit proxy. **Observed:** our live tests; **source-read:**
 For `protocol: rest`, the supervisor terminates TLS and presents its sandbox
 CA. OpenShell points `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
 `REQUESTS_CA_BUNDLE`, and `GIT_SSL_CAINFO` at
-`/run/openshell-supervisor-ca/material/ca-bundle.crt`. **Observed:**
-our live tests.
+`/run/openshell-supervisor-ca/material/ca-bundle.crt`, and
+`NODE_EXTRA_CA_CERTS` at `/run/openshell-supervisor-ca/material/ca.crt`.
+**Observed:** our live tests.
 
 Configure the client to honor those variables. Clients that pin or bundle a
 different CA store, including Python certifi, Java truststores, and Go binaries
@@ -149,6 +183,18 @@ Omit `--provider` when the endpoint needs no credential. The 0.1.7 CLI help
 accepts `--from`, repeatable `--provider`, and `--policy`; the name limit was
 also found during testing. **Observed/source-read:** our live tests and
 `openshell sandbox create --help` (CLI 0.1.7).
+
+Check the result with the repository validator. It reports the effective
+policy and Landlock mode, then probes seccomp, `no_new_privs`, a denied write,
+a denied directory listing and a workdir write inside the sandbox:
+
+```sh
+python3 validate/validate.py policy --namespace <namespace> \
+  --sandbox <name> --require-hard-landlock --yes
+```
+
+Pass `--deny-read <dir>` to probe a world-readable directory your policy does
+not list. **Observed:** our live tests.
 
 Run the agent and all network checks with `openshell sandbox exec`. A raw
 `oc exec` enters a different context without the provider placeholder or

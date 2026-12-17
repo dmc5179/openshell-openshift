@@ -120,12 +120,12 @@ while IFS= read -r cm; do
 done < <(oc -n "$NAMESPACE" get configmaps -o name 2>/dev/null | grep '^configmap/openshell-additional-ca-' || true)
 
 # --- 6. PVCs (by name), Sandbox CRs, network manifests ----------------------------
-lib::info "Step 6: PVCs, Sandbox CRs, network objects"
-# List with the label, delete each PVC by name (no selector deletes).
+# Workspace PVCs carry agents.x-k8s.io/sandbox-name-hash (not openshell.ai/managed-by);
+# list by that label, delete each PVC by name (no selector deletes).
 while IFS= read -r pvc; do
     [ -n "$pvc" ] || continue
     lib::run oc -n "$NAMESPACE" delete "$pvc" --ignore-not-found
-done < <(oc -n "$NAMESPACE" get pvc -l openshell.ai/managed-by=openshell -o name 2>/dev/null || true)
+done < <(oc -n "$NAMESPACE" get pvc -l agents.x-k8s.io/sandbox-name-hash -o name 2>/dev/null || true)
 lib::run oc -n "$NAMESPACE" delete sandboxes.agents.x-k8s.io --all --ignore-not-found
 lib::run oc -n "$NAMESPACE" delete networkpolicy openshell-gateway-ingress --ignore-not-found
 lib::run oc -n "$NAMESPACE" delete egressfirewall default --ignore-not-found

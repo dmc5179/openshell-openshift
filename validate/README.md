@@ -279,6 +279,36 @@ python validate.py maas --namespace openshell --yes --sandbox team-a \
 Permissions: OpenShell CLI access (exec), and the provider/subscription the
 sandbox uses.
 
+### `policy` (needs `--yes`)
+
+For an existing Ready sandbox, reads `openshell policy get <sandbox> --full
+-o json` and checks that the policy is `effective` and carries a
+`filesystem_policy`. It reports `landlock.compatibility`: `hard_requirement`
+is a PASS; `best_effort` (the 0.1.7 default) is INFO, or a FAIL with
+`--require-hard-landlock`. It then runs one `sh` script in the sandbox
+through `openshell sandbox exec` and checks:
+
+- `Seccomp: 2` and `NoNewPrivs: 1` in `/proc/self/status`;
+- a write to `--deny-write` (default `/var/tmp`) is denied. SKIP unless the
+  directory is world-writable, because a DAC denial would not prove Landlock;
+- listing `--deny-read` (default `/opt`) is denied. SKIP unless the directory
+  is world-readable and searchable;
+- a write to `--workdir` (default `/sandbox`) succeeds.
+
+Each probe makes the real call (`access(2)` and `test -w` ignore Landlock).
+The probe file is removed after the workdir write. No `sh` in the image
+(rc 127) is a SKIP. Live on 0.1.7 (our testing, OpenShift 4.22, 2026-12): all
+checks PASS on the default policy and on
+`repo/network/openshell-policy-full-example.yaml` (with
+`--deny-read /var/lib --require-hard-landlock`).
+
+```shell
+python validate.py policy --namespace openshell --yes --sandbox team-a \
+  --require-hard-landlock
+```
+
+Permissions: OpenShell CLI access (policy read, exec).
+
 ### `leftovers` (read-only)
 
 Lists, as `INFO` lines with `PRESENT`/`absent` state, the objects from the
@@ -375,7 +405,14 @@ Learned while driving `ca-trust`/`egress` live (observed in our testing
   `openshell sandbox create --name NAME --policy <file> --detach -- <cmd>`
   (`repo/network/openshell-policy-example.yaml`). After a
   create-time policy, `policy set` works for later version updates
-  (e.g. going from policy version 3 to 4).
+  (e.g. going from policy version 3 to 4). A `policy set` that only adds a
+  filesystem path is reported `Loaded` but is not applied to new `exec`
+  sessions; recreate the sandbox (observed in our testing, 2026-12-17).
+- **Changing a rule's binaries takes two `policy update` calls.** A second
+  `--add-endpoint` with the same `--rule-name` merges binaries into the rule.
+  `--remove-rule R --add-endpoint ... --rule-name R` in one call leaves rule
+  `R` deleted. Run `--remove-rule R`, then `--add-endpoint ... --rule-name R`;
+  traffic for `R` is denied in between (observed in our testing, 2026-12-17).
 
 ## Subcommand CLI syntax verified against OpenShell CLI 0.1.7
 

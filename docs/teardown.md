@@ -133,7 +133,7 @@ data — delete deliberately (docs/reference/security-review.md; inventory §2d,
 docs/reference/security-review.md).
 
 ```shell
-oc -n "$NS" delete pvc -l openshell.ai/managed-by=openshell --ignore-not-found
+oc -n "$NS" delete pvc -l agents.x-k8s.io/sandbox-name-hash --ignore-not-found
 oc -n "$NS" get pvc   # check for leftover sandbox workspace claims
 ```
 

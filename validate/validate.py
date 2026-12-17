@@ -105,7 +105,7 @@ AUTH_ERROR = (
 )
 
 # Subcommands that change cluster or sandbox state.
-WRITE_COMMANDS = ("lifecycle", "egress", "ca-trust", "maas")
+WRITE_COMMANDS = ("lifecycle", "egress", "ca-trust", "maas", "policy")
 
 
 class Report:
@@ -920,6 +920,132 @@ def cmd_maas(args, report):
         report.ok("no real provider key inside sandbox", "environment and files scanned for the key prefix")
 
 
+# One sh script, run once inside the sandbox; prints KEY=VALUE lines only.
+# access(2) and `test -w` ignore Landlock, so each probe makes the real call.
+POLICY_PROBE_SCRIPT = r"""
+while IFS=: read -r k v; do
+  case "$k" in Seccomp|NoNewPrivs) echo "$k=$(echo $v)";; esac
+done < /proc/self/status
+probe_write() {
+  echo "${1}_MODE=$(stat -c %A "$2" 2>/dev/null || echo missing)"
+  f="$2/.osh-policy-probe.$$"
+  if ( : > "$f" ) 2>/dev/null; then echo "${1}=allowed"; rm -f "$f"; else echo "${1}=denied"; fi
+}
+probe_read() {
+  echo "${1}_MODE=$(stat -c %A "$2" 2>/dev/null || echo missing)"
+  if ls -a "$2" >/dev/null 2>&1; then echo "${1}=allowed"; else echo "${1}=denied"; fi
+}
+probe_write DENY_WRITE "$1"
+probe_read DENY_READ "$2"
+probe_write WORKDIR "$3"
+"""
+
+
+def parse_kv(stdout):
+    values = {}
+    for line in stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip():
+            values[key.strip()] = value.strip()
+    return values
+
+
+def mode_allows_other(mode, bit):
+    """True when an `ls -l` style mode string grants `bit` ('r', 'w', 'x') to others."""
+    if not mode or len(mode) < 10:
+        return False
+    index = {"r": 7, "w": 8, "x": 9}[bit]
+    return mode[index] in (bit, "t", "s") if bit == "x" else mode[index] == bit
+
+
+def cmd_policy(args, report):
+    if not ensure_ready_sandbox(args, report):
+        return
+    proc = sh(
+        [args.openshell_bin, "--workspace", args.workspace, "policy", "get", args.sandbox, "--full", "-o", "json"],
+        timeout=60,
+    )
+    data = None
+    if proc.returncode == 0:
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError:
+            data = None
+    if not isinstance(data, dict):
+        report.bad("policy get returns JSON", f"rc={proc.returncode}")
+    else:
+        status = data.get("status")
+        if status == "effective":
+            report.ok(
+                "sandbox policy is effective",
+                f"version {data.get('version')} active {data.get('active_version')} source {data.get('policy_source')}",
+            )
+        else:
+            report.bad("sandbox policy is effective", f"status {status!r}")
+        policy = data.get("policy") if isinstance(data.get("policy"), dict) else {}
+        fs = policy.get("filesystem_policy")
+        if isinstance(fs, dict):
+            report.ok(
+                "policy has a filesystem_policy",
+                f"read_only {len(fs.get('read_only') or [])} read_write {len(fs.get('read_write') or [])} "
+                f"include_workdir {fs.get('include_workdir')}",
+            )
+        else:
+            report.bad("policy has a filesystem_policy", "missing")
+        landlock = policy.get("landlock") if isinstance(policy.get("landlock"), dict) else {}
+        compat = landlock.get("compatibility")
+        if compat == "hard_requirement":
+            report.ok("landlock compatibility is hard_requirement (fails closed)")
+        elif args.require_hard_landlock:
+            report.bad("landlock compatibility is hard_requirement (fails closed)", f"is {compat!r}")
+        else:
+            report.info(
+                f"landlock compatibility is {compat!r}; best_effort starts the sandbox without "
+                "Landlock on a kernel that lacks it (pass --require-hard-landlock to fail on this)"
+            )
+        rules = policy.get("network_policies") or {}
+        report.info(f"{len(rules)} network rule(s): {', '.join(sorted(rules)) or 'none'}")
+    proc = sh(
+        osh_cmd(
+            args, "exec", "-n", args.sandbox, "--no-login-shell", "--",
+            "sh", "-c", POLICY_PROBE_SCRIPT, "probe", args.deny_write, args.deny_read, args.workdir,
+        ),
+        timeout=90,
+    )
+    if proc.returncode == 127 or (proc.returncode and not proc.stdout.strip()):
+        report.skip("in-sandbox policy probes", f"exec failed rc={proc.returncode} (no sh in image?)")
+        return
+    kv = parse_kv(proc.stdout)
+    if kv.get("Seccomp") == "2":
+        report.ok("seccomp filter mode active", "Seccomp: 2")
+    else:
+        report.bad("seccomp filter mode active", f"Seccomp: {kv.get('Seccomp')}")
+    if kv.get("NoNewPrivs") == "1":
+        report.ok("no_new_privs set")
+    else:
+        report.bad("no_new_privs set", f"NoNewPrivs: {kv.get('NoNewPrivs')}")
+    mode = kv.get("DENY_WRITE_MODE", "missing")
+    label = f"write to {args.deny_write} denied (world-writable, outside policy)"
+    if not mode_allows_other(mode, "w"):
+        report.skip(label, f"mode {mode}; not world-writable, so a denial would not prove Landlock")
+    elif kv.get("DENY_WRITE") == "denied":
+        report.ok(label, f"mode {mode}")
+    else:
+        report.bad(label, f"write {kv.get('DENY_WRITE')}, mode {mode}")
+    mode = kv.get("DENY_READ_MODE", "missing")
+    label = f"listing {args.deny_read} denied (world-readable, outside policy)"
+    if not (mode_allows_other(mode, "r") and mode_allows_other(mode, "x")):
+        report.skip(label, f"mode {mode}; not world-readable, so a denial would not prove Landlock")
+    elif kv.get("DENY_READ") == "denied":
+        report.ok(label, f"mode {mode}")
+    else:
+        report.bad(label, f"list {kv.get('DENY_READ')}, mode {mode}")
+    if kv.get("WORKDIR") == "allowed":
+        report.ok(f"write to workdir {args.workdir} allowed")
+    else:
+        report.bad(f"write to workdir {args.workdir} allowed", f"write {kv.get('WORKDIR')}")
+
+
 def cmd_leftovers(args, report):
     context = resolve_context(args)
     try:
@@ -1183,6 +1309,32 @@ def build_parser():
         help="directories scanned inside the sandbox for real key material",
     )
     p.set_defaults(func=cmd_maas)
+
+    p = sub.add_parser(
+        "policy",
+        help="effective policy summary plus in-sandbox seccomp, no_new_privs and Landlock probes",
+    )
+    add_common(p)
+    p.add_argument("--yes", action="store_true", help="confirm this subcommand makes changes")
+    p.add_argument("--sandbox", required=True, help="name of an existing Ready sandbox")
+    p.add_argument("--workspace", default=DEFAULT_WORKSPACE, help="OpenShell workspace of the sandbox")
+    p.add_argument(
+        "--deny-write",
+        default="/var/tmp",
+        help="world-writable directory outside the policy; a write there must be denied",
+    )
+    p.add_argument(
+        "--deny-read",
+        default="/opt",
+        help="world-readable directory outside the policy; listing it must be denied",
+    )
+    p.add_argument("--workdir", default="/sandbox", help="sandbox workdir; a write there must succeed")
+    p.add_argument(
+        "--require-hard-landlock",
+        action="store_true",
+        help="fail unless landlock.compatibility is hard_requirement",
+    )
+    p.set_defaults(func=cmd_policy)
 
     p = sub.add_parser(
         "leftovers",

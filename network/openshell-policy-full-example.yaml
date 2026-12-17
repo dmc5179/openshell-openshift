@@ -1,12 +1,16 @@
 # yamllint disable rule:document-start
-# DRAFT: complete least-privilege policy example for OpenShell 0.1.7.
+# Complete least-privilege policy example for OpenShell 0.1.7.
 # Keep this as one YAML document. Do not add a leading document marker.
-# The one-document format, version, and canonical paths were live-loaded on
-# 0.1.7 (our tests).
+# Live-loaded as written on 0.1.7 with `sandbox create --policy` (our tests).
+# The supervisor stores a second revision that appends /var/log to read_only.
 version: 1
 
-# UNVERIFIED on 0.1.7: these fields come from the 0.1.11 schema checkout at
-# upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:39-68.
+# Applied at sandbox start only: `policy set` on a live sandbox reports the new
+# version as Loaded but does not change Landlock rules (our tests). Recreate the
+# sandbox to change this section. Every executable the agent runs must sit under
+# a read_only path; add an exact directory such as /opt/<agent>, not /opt.
+# Paths missing from the image (for example /app on UBI) do not block startup.
+# Fields: upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:39-68.
 filesystem_policy:
   include_workdir: true
   read_only:
@@ -22,13 +26,15 @@ filesystem_policy:
     - /tmp
     - /dev/null
 
-# UNVERIFIED on 0.1.7: Landlock compatibility is from the 0.1.11 schema at
-# upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:70-88.
+# Accepted on 0.1.7 (our tests). The default, best_effort, starts the sandbox
+# without Landlock on a kernel that lacks it; hard_requirement fails closed.
+# Fields: upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:70-88.
 landlock:
   compatibility: hard_requirement
 
-# UNVERIFIED on 0.1.7: process is from the 0.1.11 schema checkout at
-# upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:90-105.
+# Accepted but not stored on 0.1.7 when empty (our tests): `policy get --full`
+# shows no process key. Fields: upstream v0.1.11-rhaiv.1
+# docs/how-it-works/policies/schema.mdx:90-105.
 # Leave UID and GID unset. OpenShift restricted-v2 assigns an arbitrary
 # non-root identity; pinning an image UID can conflict with its namespace range.
 process: {}

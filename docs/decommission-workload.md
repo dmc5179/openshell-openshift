@@ -1,6 +1,6 @@
 # Decommission one workload or tenant
 
-> **DRAFT, not yet live-tested.** OpenShell 0.1.7 on OpenShift 4.22.
+> **Live-tested** on OpenShell 0.1.7 and OpenShift 4.22 (December 2026) with one sandbox, one provider and one workspace-scoped custom profile. Steps 5 and 7 were not exercised (no workload CA ConfigMap; the credential was a fake value).
 
 Use this procedure to retire one workload while keeping the OpenShell gateway, its key-encryption key (KEK), database, namespace, and other tenants. Do not use the full [teardown procedure](teardown.md) or [`scripts/90-teardown.sh`](../scripts/90-teardown.sh). They remove the gateway, KEK, workspace PVCs, and namespace.
 
@@ -35,7 +35,7 @@ The pinned CLI help gives these forms:
    openshell sandbox list --workspace <workspace> --names
    ```
 
-   Delete by name. Do not use `--all` in a shared workspace. `stop`, `start`, and `resume` preserve the same workspace PVC; they do not decommission a sandbox. Prior OpenShift 4.22 testing observed that sandbox deletion also removed `workspace-<workspace>--<sandbox>`. This exact procedure is not live-tested, so PVC removal is **UNVERIFIED here**. Check it:
+   Delete by name. Do not use `--all` in a shared workspace. `stop`, `start`, and `resume` preserve the same workspace PVC; they do not decommission a sandbox. Deleting the sandbox also removed `workspace-<workspace>--<sandbox>` within seconds in our test. Check it:
 
    ```shell
    oc -n <namespace> get pvc -o wide | grep -E '^(NAME|workspace-<workspace>--<sandbox>)'
@@ -51,13 +51,15 @@ The pinned CLI help gives these forms:
    openshell provider list --workspace <workspace> --names
    ```
 
+   The gateway refuses to delete a provider that is still attached, and the error names the sandboxes (observed: `provider 's6-dummy' is attached to sandbox(es): s6-decom`). Finish step 2 first.
+
    This removes the gateway's stored provider configuration and encrypted credential, such as a MaaS API key. It does not revoke the external key. Keep that key active until all gateway-side checks finish.
 
    **Expected:** Workload-only providers are absent. Providers used by another sandbox or tenant remain.
 
 4. Delete custom provider profiles that no remaining provider uses.
 
-   Review `openshell provider list --all-workspaces -o json`. Inspect uncertain instances with `openshell provider get <provider> --workspace <workspace>`. Version 0.1.7 has no profile reverse-reference command; listing and inspecting providers is the alternative.
+   Review `openshell provider list --all-workspaces -o json`. Inspect uncertain instances with `openshell provider get <provider> --workspace <workspace>`. Version 0.1.7 has no profile reverse-reference command; listing and inspecting providers is the alternative. The gateway also refuses to delete a profile that a provider still uses, and the error lists those providers (observed: `provider profile 'maas-openai' is in use by providers: s6-dummy`), so an out-of-order delete fails safely.
 
    ```shell
    openshell provider profile delete <profile-id> --workspace <workspace>
@@ -108,10 +110,10 @@ The pinned CLI help gives these forms:
 
 | Symptom | Action |
 |---|---|
-| Provider is still attached | Find it with `openshell sandbox provider list <sandbox>`; delete the dependent workload sandbox first. |
-| Profile is still in use | Keep it, list providers across all workspaces, and remove only workload-owned instances. |
+| Provider is still attached (`is attached to sandbox(es): …`) | The error names the sandboxes. Confirm with `openshell sandbox provider list <sandbox>`; delete the dependent workload sandbox first. |
+| Profile is still in use (`is in use by providers: …`) | The error names the providers. Keep it, list providers across all workspaces, and remove only workload-owned instances. |
 | Sandbox is gone but its PVC remains | Confirm the claim name and ownership. Escalate for manual cleanup; never delete with a broad selector. |
 | CA ConfigMap still has references | Keep it until every dependent workload is retired or recreated with another CA. |
 | External key was revoked too early | Create a replacement key and update the provider if recovery is required, then resume this order. |
 
-Sources: pinned 0.1.7 CLI `--help`; [connected runbook](runbook-connected.md); [provider notes](../providers/README.md); [full teardown](teardown.md); [live test results](reference/live-test-results.md); and the CAI Field Manual cleanup ordering note. PVC behavior is called out above as unverified for this procedure.
+Sources: pinned 0.1.7 CLI `--help`; [connected runbook](runbook-connected.md); [provider notes](../providers/README.md); [full teardown](teardown.md); [live test results](reference/live-test-results.md); and the CAI Field Manual cleanup ordering note. Steps 1 to 4 and 6 were run live on 0.1.7; the error texts above are from that run.

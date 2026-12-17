@@ -196,7 +196,7 @@ class HelpTests(ValidateCase):
             with self.assertRaises(SystemExit) as caught:
                 validate.build_parser().parse_args(["--help"])
         self.assertEqual(caught.exception.code, 0)
-        for name in ("status", "lifecycle", "egress", "ca-trust", "maas", "leftovers"):
+        for name in ("status", "lifecycle", "egress", "ca-trust", "maas", "policy", "leftovers"):
             self.assertIn(name, output.getvalue())
 
 
@@ -547,6 +547,7 @@ class WriteGuardsTests(ValidateCase):
             "egress": ["--sandbox", "team-a", "--allow-url", "https://allowed.example.com"],
             "ca-trust": ["--sandbox", "team-a", "--url", "https://app.apps.example.com"],
             "maas": ["--sandbox", "team-a", "--model", "granite-3-8b"],
+            "policy": ["--sandbox", "team-a"],
         }
         for command, extra in cases.items():
             with self.subTest(command=command):
@@ -707,6 +708,116 @@ class CaTrustTests(ValidateCase):
         self.assertIn("PASS: no new NET:FAIL entries after the request", out)
         self.assertIn("NET:REFUSE [MED] DENIED example.com", out)
         self.assertIn("1 new policy-denial line(s)", out)
+
+
+POLICY_FULL = {
+    "status": "effective",
+    "version": 7,
+    "active_version": 7,
+    "policy_source": "sandbox",
+    "policy": {
+        "filesystem_policy": {
+            "include_workdir": True,
+            "read_only": ["/bin", "/usr"],
+            "read_write": ["/tmp"],
+        },
+        "landlock": {"compatibility": "best_effort"},
+        "network_policies": {"r1": {}},
+    },
+}
+
+PROBE_OK = (
+    "Seccomp=2\nNoNewPrivs=1\n"
+    "DENY_WRITE_MODE=drwxrwxrwt\nDENY_WRITE=denied\n"
+    "DENY_READ_MODE=drwxr-xr-x\nDENY_READ=denied\n"
+    "WORKDIR_MODE=drwxrwsr-x\nWORKDIR=allowed\n"
+)
+
+
+class PolicyTests(ValidateCase):
+    def policy_router(self, policy=None, probe=(PROBE_OK, 0)):
+        router = Router()
+        router.on(
+            route(openshell("sandbox", "get", "team-a", "--output", "json")),
+            (sandbox_json_ready("team-a"), 0),
+        )
+        router.on(
+            route(openshell("--workspace", "default", "policy", "get", "team-a", "--full", "-o", "json")),
+            (json.dumps(POLICY_FULL if policy is None else policy), 0),
+        )
+        router.on(
+            route(
+                openshell(
+                    "--workspace", "default", "sandbox", "exec", "-n", "team-a", "--no-login-shell", "--", "sh", "-c"
+                )
+            ),
+            probe,
+        )
+        return router
+
+    def run_policy(self, router, *extra):
+        return self.run_main(["policy", *BASE, "--yes", "--sandbox", "team-a", *extra], router)
+
+    def test_policy_passes_with_landlock_enforced(self):
+        code, out, _, mocked = self.run_policy(self.policy_router())
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS: sandbox policy is effective", out)
+        self.assertIn("PASS: seccomp filter mode active", out)
+        self.assertIn("PASS: no_new_privs set", out)
+        self.assertIn("PASS: write to /var/tmp denied", out)
+        self.assertIn("PASS: listing /opt denied", out)
+        self.assertIn("PASS: write to workdir /sandbox allowed", out)
+        self.assertIn("INFO: landlock compatibility is 'best_effort'", out)
+        exec_cmd = mocked.call_args_list[-1].args[0]
+        self.assertEqual(exec_cmd[-3:], ["/var/tmp", "/opt", "/sandbox"])
+
+    def test_policy_fails_when_world_writable_dir_is_writable(self):
+        probe = PROBE_OK.replace("DENY_WRITE=denied", "DENY_WRITE=allowed")
+        code, out, _, _ = self.run_policy(self.policy_router(probe=(probe, 0)))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: write to /var/tmp denied", out)
+
+    def test_policy_skips_probe_when_dir_not_world_writable(self):
+        probe = PROBE_OK.replace("DENY_WRITE_MODE=drwxrwxrwt", "DENY_WRITE_MODE=drwxr-xr-x")
+        code, out, _, _ = self.run_policy(self.policy_router(probe=(probe, 0)))
+        self.assertEqual(code, 0)
+        self.assertIn("SKIP: write to /var/tmp denied", out)
+
+    def test_policy_skips_read_probe_when_dir_missing(self):
+        probe = PROBE_OK.replace("DENY_READ_MODE=drwxr-xr-x", "DENY_READ_MODE=missing")
+        code, out, _, _ = self.run_policy(self.policy_router(probe=(probe, 0)))
+        self.assertEqual(code, 0)
+        self.assertIn("SKIP: listing /opt denied", out)
+
+    def test_policy_require_hard_landlock_fails_on_best_effort(self):
+        code, out, _, _ = self.run_policy(self.policy_router(), "--require-hard-landlock")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: landlock compatibility is hard_requirement", out)
+
+    def test_policy_hard_landlock_passes(self):
+        policy = json.loads(json.dumps(POLICY_FULL))
+        policy["policy"]["landlock"]["compatibility"] = "hard_requirement"
+        code, out, _, _ = self.run_policy(self.policy_router(policy=policy), "--require-hard-landlock")
+        self.assertEqual(code, 0, out)
+
+    def test_policy_fails_without_seccomp_or_nnp(self):
+        probe = PROBE_OK.replace("Seccomp=2", "Seccomp=0").replace("NoNewPrivs=1", "NoNewPrivs=0")
+        code, out, _, _ = self.run_policy(self.policy_router(probe=(probe, 0)))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: seccomp filter mode active", out)
+        self.assertIn("FAIL: no_new_privs set", out)
+
+    def test_policy_fails_when_not_effective_or_no_filesystem_policy(self):
+        policy = {"status": "pending", "policy": {}}
+        code, out, _, _ = self.run_policy(self.policy_router(policy=policy))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: sandbox policy is effective", out)
+        self.assertIn("FAIL: policy has a filesystem_policy", out)
+
+    def test_policy_skips_probes_without_shell(self):
+        code, out, _, _ = self.run_policy(self.policy_router(probe=("", 127)))
+        self.assertEqual(code, 0)
+        self.assertIn("SKIP: in-sandbox policy probes", out)
 
 
 class ProbePartsTests(unittest.TestCase):
