@@ -1,0 +1,64 @@
+# yamllint disable rule:document-start
+# DRAFT: complete least-privilege policy example for OpenShell 0.1.7.
+# Keep this as one YAML document. Do not add a leading document marker.
+# The one-document format, version, and canonical paths were live-loaded on
+# 0.1.7 (our tests).
+version: 1
+
+# UNVERIFIED on 0.1.7: these fields come from the 0.1.11 schema checkout at
+# upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:39-68.
+filesystem_policy:
+  include_workdir: true
+  read_only:
+    - /usr
+    - /lib
+    - /lib64
+    - /etc
+    - /app
+    - /proc
+    - /dev/urandom
+  read_write:
+    - /sandbox
+    - /tmp
+    - /dev/null
+
+# UNVERIFIED on 0.1.7: Landlock compatibility is from the 0.1.11 schema at
+# upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:70-88.
+landlock:
+  compatibility: hard_requirement
+
+# UNVERIFIED on 0.1.7: process is from the 0.1.11 schema checkout at
+# upstream v0.1.11-rhaiv.1 docs/how-it-works/policies/schema.mdx:90-105.
+# Leave UID and GID unset. OpenShift restricted-v2 assigns an arbitrary
+# non-root identity; pinning an image UID can conflict with its namespace range.
+process: {}
+
+network_policies:
+  model_api:
+    endpoints:
+      - host: api.example.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+        # If this host resolves to private addresses, add the exact ranges.
+        # A missing allowed_ips can appear as a bare NET:FAIL after SSRF checks.
+        # allowed_ips:
+        #   - 192.0.2.0/24
+    binaries:
+      # Use real canonical paths from the image. List the executable that opens
+      # the socket, including a versioned interpreter or helper when applicable.
+      - path: /usr/bin/curl
+      - path: /usr/bin/python3.12
+
+# Commented second rule. Enable only if this separate host is required, and
+# indent the entire block two spaces so it sits under network_policies.
+# model_metadata:
+#   endpoints:
+#     - host: metadata.example.com
+#       port: 443
+#       protocol: rest
+#       enforcement: enforce
+#       access: read-only
+#   binaries:
+#     - path: /usr/bin/curl

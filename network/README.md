@@ -13,6 +13,7 @@ OpenShift 4.22, 2026-12).
 | `egressfirewall.yaml` | EgressFirewall (OVN) | namespace-wide egress backstop: kube API 6443, MaaS 443, Keycloak 443, console route 443 (optional), deny the rest |
 | `networkpolicy-gateway-ingress.yaml` | NetworkPolicy | ingress to the gateway pod: router, sandbox/supervisor, dashboard, monitoring |
 | `openshell-policy-example.yaml` | OpenShell policy | per-sandbox L7 allowlist: MaaS host on 443 only |
+| `openshell-policy-full-example.yaml` | OpenShell policy (draft) | full example: filesystem, Landlock, process and network; see [../docs/bring-your-own-agent.md](../docs/bring-your-own-agent.md) |
 | *(no dashboard NP)* | — | the console chart already ships one; see "Why no dashboard NetworkPolicy" below |
 
 EgressFirewall statements below are cited to OpenShift Container Platform 4.22

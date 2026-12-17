@@ -7,6 +7,8 @@ cleanup conditions (observed in our testing (OpenShift 4.22, 2026-12)). Written 
 offline render summarized in
 docs/reference/security-review.md.
 
+To retire one workload and keep the gateway, use [decommission-workload.md](decommission-workload.md) instead.
+
 Set the namespace first:
 
 ```shell

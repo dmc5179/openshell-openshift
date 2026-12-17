@@ -54,6 +54,9 @@ upstream OpenShell makes no FIPS claim. **Don't describe the deployment as FIPS 
 | `docs/runbook-airgapped.md`, `mirror/` | Disconnected clusters: mirroring, IDMS, offline installer bundle |
 | `docs/runbook-kata-aws.md`, `kata/` | Kata isolation, including AWS without bare metal |
 | `docs/teardown.md` | Complete removal, including what `helm uninstall` leaves behind |
+| `docs/decommission-workload.md` | Retire one workload (sandboxes, providers, profiles) and keep the gateway (draft) |
+| `docs/bring-your-own-agent.md`, `network/openshell-policy-full-example.yaml` | Run your own agent image with a least-privilege policy (draft) |
+| `docs/reference/openshell-version-issues.md` | Which settings, workarounds and known bugs apply to which OpenShell release |
 | `docs/fips.md` | FIPS statement and evidence |
 | `keycloak/`, `providers/`, `network/`, `config/` | The pieces the scripts use: Keycloak clients, MaaS provider, network policies, installer configs |
 | `operators/` | Manifests for installing the operators, if your cluster doesn't have them yet |
