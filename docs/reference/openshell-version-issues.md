@@ -25,7 +25,7 @@ the Red Hat CAI Field Manual for Agent Security at https://github.com/rh-aiservi
 | Client-only Helm render fails Agent Sandbox preflight. [CAI Field Manual docs/upstream-issues/openshell-agent-sandbox-preflight-client-render.md:1-24] | Applies | Unknown | Unknown | Unknown | Unknown |
 | Supervisor cannot trust a private destination CA. [CAI Field Manual docs/upstream-issues/openshell-egress-proxy-custom-ca.md:1-22] | Applies | Applies [config/README.md:143-146] | Fixed [docs/reference/live-test-results.md:41-44] | Fixed in chart; live result `UNVERIFIED` [installer/install.py:54-57] | Fixed [another team's live test, OpenShift 4.22 FIPS, 2026-12] |
 | Legacy `openai` provider injects no credential. [CAI Field Manual docs/upstream-issues/openshell-legacy-provider-no-credential.md:1-26] | Applies | Unknown | Unknown | Unknown | Unknown |
-| Reusing a policy rule name merges binaries. [CAI Field Manual docs/upstream-issues/openshell-policy-update-merges-rule.md:1-28] | Applies | Unknown | Unknown | Unknown | Unknown |
+| Reusing a policy rule name merges binaries. [CAI Field Manual docs/upstream-issues/openshell-policy-update-merges-rule.md:1-28] | Applies | Applies (RHOAI 3.6.0 GA build; our live test, 2026-12-17) | Applies (our live test, 2026-12-17); remove plus add in one `policy update` call deletes the rule, use two calls [docs/bring-your-own-agent.md §2] | Unknown | Unknown |
 | Broker-only subject token cannot refresh through an mTLS-only gateway. [CAI Field Manual docs/upstream-issues/openshell-subject-token-refresh-mtls-gateway.md:1-12] | Applies | Unknown | Unknown | Unknown | Unknown |
 | Revoked role remains usable until exchanged-token cache expiry. [CAI Field Manual docs/upstream-issues/openshell-token-grant-cache-revocation-lag.md:1-12] | Applies | Unknown | Unknown | Unknown | Unknown |
 | Token-grant scope cannot vary by MCP tool call. [CAI Field Manual docs/upstream-issues/openshell-token-grant-per-tool-scope.md:1-12] | Applies | Unknown | Unknown | Unknown | Unknown |
@@ -41,3 +41,10 @@ the Red Hat CAI Field Manual for Agent Security at https://github.com/rh-aiservi
 5. Re-check SCC annotations and confirm no privileged binding or legacy privileged patch remains on 0.1.x. [docs/reference/design.md:72-74]
 6. Re-sync each copied RuntimeClass `handler`, `overhead`, and `scheduling` from the operator-created class after the sandboxed-containers operator changes. [kata/README.md:136-145]
 7. Stop and recreate long-running sandboxes when the target release requires new supervisor or sandbox-runtime images; an upgrade does not replace those images in running sandboxes. [CAI Field Manual content/agent-security/openshell-newer.md:31-39]
+
+## RHOAI 3.6.0 GA build (live, 2026-12-17)
+
+The RHOAI 3.6.0 images (`registry.redhat.io/rhoai/odh-openshell-*-rhel9:v3.6.0`, digests in [config/rhoai-3.6.json](../../config/rhoai-3.6.json)) are built from `red-hat-data-services/openshell` commit `480b6c7d`, which is `v0.1.3-rhaiv.1` plus 187 commits. The Helm chart directory is unchanged from `v0.1.3-rhaiv.1`, so the 0.1.3 chart applies, with no supervisor private-CA value. The gateway and the `odh-openshell-cli-rhel9` CLI report version `0.0.0`.
+
+On OpenShift 4.22 with `IMAGE_SET=rhoai-3.6` and SQLite, in a throwaway namespace: install, OIDC CLI login, `validate.py status` and `lifecycle` passed. `validate.py policy` passed on the default policy and on [the full example policy](../../network/openshell-policy-full-example.yaml) with `hard_requirement`: seccomp mode 2, `no_new_privs`, Landlock denials, workdir writes. Workload pods ran under `restricted-v2`. Rule-name merging behaved as in 0.1.7. Private-CA egress was not tested because the chart lacks the value.
+
