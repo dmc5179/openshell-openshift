@@ -53,6 +53,8 @@ upstream OpenShell makes no FIPS claim. **Don't describe the deployment as FIPS 
 | `docs/runbook-connected.md` | The same deploy done by hand, plus day-2 operations (rotation, upgrades, restarts) |
 | `docs/runbook-airgapped.md`, `mirror/` | Disconnected clusters: mirroring, IDMS, offline installer bundle |
 | `docs/runbook-kata-aws.md`, `kata/` | Kata isolation, including AWS without bare metal |
+| `gitops/` | Draft OpenShift GitOps Applications and base Kustomize resources |
+| `docs/gitops.md` | Draft GitOps ordering, secrets, first-sync procedure and live-test checklist |
 | `docs/teardown.md` | Complete removal, including what `helm uninstall` leaves behind |
 | `docs/decommission-workload.md` | Retire one workload (sandboxes, providers, profiles) and keep the gateway (draft) |
 | `docs/bring-your-own-agent.md`, `network/openshell-policy-full-example.yaml` | Run your own agent image with a least-privilege policy (draft) |

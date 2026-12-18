@@ -1,0 +1,26 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: openshell
+  namespace: openshift-gitops
+  annotations:
+    argocd.argoproj.io/sync-wave: "-30"
+spec:
+  description: DRAFT OpenShell deployment boundary
+  sourceRepos:
+    - https://github.com/example/openshell-openshift.git
+    - ghcr.io/nvidia/openshell
+    - quay.io/ai-openshell/charts
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: openshell
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+  orphanedResources:
+    warn: true

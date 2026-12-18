@@ -1,0 +1,64 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: openshell-dashboard
+  namespace: openshift-gitops
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  project: openshell
+  source:
+    repoURL: quay.io/ai-openshell/charts
+    chart: console
+    targetRevision: 0.1.5
+    helm:
+      releaseName: openshell-dashboard
+      values: |
+        fullnameOverride: openshell-dashboard
+        podSecurityContext: null
+        securityContext:
+          runAsUser: null
+          seccompProfile:
+            type: RuntimeDefault
+        dashboard:
+          image:
+            registry: quay.io
+            repository: opendatahub/odh-openshell-dashboard
+            digest: sha256:cfb3b592c5909c7c1a5d5622f98a20bf8c503554d53b3441abb189140254450b
+        authProxy:
+          image:
+            registry: registry.access.redhat.com
+            repository: hi/oauth2-proxy
+            digest: sha256:fa4516e1c5bf6be0a7fc5291adc536e867951deee3449422a8bcfdef173c8edf
+        gateway:
+          url: grpcs://openshell.openshell.svc.cluster.local:8080
+          caSecretName: openshell-client-tls
+        oidc:
+          provider: keycloak-oidc
+          issuer: https://keycloak.apps.example.com/realms/openshell
+          clientId: openshell-dashboard-openshell
+          existingSecret: openshell-dashboard-oidc
+          audience: openshell-api-openshell
+          rolesClaim: realm_access.roles
+          adminRole: openshell-admin
+          userRole: openshell-user
+          codeChallengeMethod: S256
+          allowedGroups: []
+          allowedRoles:
+            - openshell-admin
+            - openshell-user
+          caConfigMapName: openshell-oidc-ca
+          scope: openid email profile
+        openshiftRoute:
+          enabled: true
+          host: openshell-dashboard.apps.example.com
+          termination: edge
+        networkPolicy:
+          ingressNamespace: openshift-ingress
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: openshell
+  syncPolicy:
+    syncOptions:
+      - ApplyOutOfSyncOnly=true

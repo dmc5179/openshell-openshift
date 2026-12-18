@@ -40,12 +40,24 @@ def kubectl(*rest, ns=NAMESPACE, context="test", kc=None):
     return [*cmd, *rest]
 
 
-def openshell(*rest):
-    return ["openshell", *rest]
+def openshell(*rest, gateway=None):
+    cmd = ["openshell"]
+    if gateway:
+        cmd += ["-g", gateway]
+    return [*cmd, *rest]
 
 
 def route(prefix):
     return lambda cmd: tuple(cmd[: len(prefix)]) == tuple(prefix)
+
+
+def assert_openshell_gateway(testcase, mocked, gateway="gw1"):
+    commands = [
+        call.args[0] for call in mocked.call_args_list if call.args[0][0] == "openshell"
+    ]
+    testcase.assertTrue(commands)
+    for command in commands:
+        testcase.assertEqual(command[:3], ["openshell", "-g", gateway])
 
 
 SERVER_URL = "https://api.example.invalid:6443"
@@ -346,7 +358,9 @@ class StatusTests(ValidateCase):
 
 
 class LifecycleTests(ValidateCase):
-    def lifecycle_router(self, pod=None, cr_found=True, pvc="bound", workspace="default"):
+    def lifecycle_router(
+        self, pod=None, cr_found=True, pvc="bound", workspace="default", gateway=None
+    ):
         cr_name = f"{workspace}--validate-o13"
         pvc_name = f"workspace-{cr_name}"
         router = Router()
@@ -363,6 +377,7 @@ class LifecycleTests(ValidateCase):
                     "--",
                     "sleep",
                     "900",
+                    gateway=gateway,
                 )
             ),
             ("", 0),
@@ -370,7 +385,8 @@ class LifecycleTests(ValidateCase):
         router.on(
             route(
                 openshell(
-                    "--workspace", workspace, "sandbox", "get", "validate-o13", "--output", "json"
+                    "--workspace", workspace, "sandbox", "get", "validate-o13", "--output", "json",
+                    gateway=gateway,
                 )
             ),
             (sandbox_json_ready("validate-o13"), 0),
@@ -407,7 +423,12 @@ class LifecycleTests(ValidateCase):
         }
         router.on(route(kubectl("get", "pvc", pvc_name)), pvc_responses[pvc])
         router.on(
-            route(openshell("--workspace", workspace, "sandbox", "delete", "validate-o13")),
+            route(
+                openshell(
+                    "--workspace", workspace, "sandbox", "delete", "validate-o13",
+                    gateway=gateway,
+                )
+            ),
             ("", 0),
         )
         return router
@@ -539,6 +560,14 @@ class LifecycleTests(ValidateCase):
         self.assertIn("pass --yes", errors)
         self.assertNotIn("PASS", out)
 
+    def test_gateway_pins_every_openshell_call(self):
+        code, out, _, mocked = self.run_main(
+            ["lifecycle", *BASE, "--gateway", "gw1", "--yes"],
+            self.lifecycle_router(gateway="gw1"),
+        )
+        self.assertEqual(code, 0, out)
+        assert_openshell_gateway(self, mocked)
+
 
 class WriteGuardsTests(ValidateCase):
     def test_write_subcommands_refuse_without_yes(self):
@@ -643,10 +672,14 @@ class EgressTests(ValidateCase):
 
 
 class CaTrustTests(ValidateCase):
-    def catrust_router(self, response=("200\n", 0), after_logs=""):
+    def catrust_router(self, response=("200\n", 0), after_logs="", gateway=None):
         router = Router()
         router.on(
-            route(openshell("sandbox", "get", "team-a", "--output", "json")),
+            route(
+                openshell(
+                    "sandbox", "get", "team-a", "--output", "json", gateway=gateway
+                )
+            ),
             (sandbox_json_ready("team-a"), 0),
         )
         router.on(
@@ -660,7 +693,12 @@ class CaTrustTests(ValidateCase):
             (after_logs, 0),
         )
         router.on(
-            route(openshell("sandbox", "exec", "-n", "team-a", "--no-login-shell", "--")),
+            route(
+                openshell(
+                    "sandbox", "exec", "-n", "team-a", "--no-login-shell", "--",
+                    gateway=gateway,
+                )
+            ),
             response,
         )
         return router
@@ -709,6 +747,17 @@ class CaTrustTests(ValidateCase):
         self.assertIn("NET:REFUSE [MED] DENIED example.com", out)
         self.assertIn("1 new policy-denial line(s)", out)
 
+    def test_gateway_pins_every_openshell_call(self):
+        code, out, _, mocked = self.run_main(
+            [
+                "ca-trust", *BASE, "--gateway", "gw1", "--yes", "--sandbox", "team-a",
+                "--url", "https://app.apps.example.com",
+            ],
+            self.catrust_router(gateway="gw1"),
+        )
+        self.assertEqual(code, 0, out)
+        assert_openshell_gateway(self, mocked)
+
 
 POLICY_FULL = {
     "status": "effective",
@@ -735,20 +784,30 @@ PROBE_OK = (
 
 
 class PolicyTests(ValidateCase):
-    def policy_router(self, policy=None, probe=(PROBE_OK, 0)):
+    def policy_router(self, policy=None, probe=(PROBE_OK, 0), gateway=None):
         router = Router()
         router.on(
-            route(openshell("sandbox", "get", "team-a", "--output", "json")),
+            route(
+                openshell(
+                    "sandbox", "get", "team-a", "--output", "json", gateway=gateway
+                )
+            ),
             (sandbox_json_ready("team-a"), 0),
         )
         router.on(
-            route(openshell("--workspace", "default", "policy", "get", "team-a", "--full", "-o", "json")),
+            route(
+                openshell(
+                    "--workspace", "default", "policy", "get", "team-a", "--full",
+                    "-o", "json", gateway=gateway,
+                )
+            ),
             (json.dumps(POLICY_FULL if policy is None else policy), 0),
         )
         router.on(
             route(
                 openshell(
-                    "--workspace", "default", "sandbox", "exec", "-n", "team-a", "--no-login-shell", "--", "sh", "-c"
+                    "--workspace", "default", "sandbox", "exec", "-n", "team-a",
+                    "--no-login-shell", "--", "sh", "-c", gateway=gateway,
                 )
             ),
             probe,
@@ -770,6 +829,14 @@ class PolicyTests(ValidateCase):
         self.assertIn("INFO: landlock compatibility is 'best_effort'", out)
         exec_cmd = mocked.call_args_list[-1].args[0]
         self.assertEqual(exec_cmd[-3:], ["/var/tmp", "/opt", "/sandbox"])
+
+    def test_gateway_pins_every_openshell_call(self):
+        code, out, _, mocked = self.run_main(
+            ["policy", *BASE, "--gateway", "gw1", "--yes", "--sandbox", "team-a"],
+            self.policy_router(gateway="gw1"),
+        )
+        self.assertEqual(code, 0, out)
+        assert_openshell_gateway(self, mocked)
 
     def test_policy_fails_when_world_writable_dir_is_writable(self):
         probe = PROBE_OK.replace("DENY_WRITE=denied", "DENY_WRITE=allowed")
@@ -1036,6 +1103,13 @@ class TargetHeaderTests(ValidateCase):
 
     KC = "/tmp/lab-kubeconfig"
 
+    def test_gateway_environment_variable_is_the_default(self):
+        with mock.patch.dict(
+            validate.os.environ, {"OPENSHELL_GATEWAY": "env-gw"}, clear=True
+        ):
+            args = validate.build_parser().parse_args(["status", *BASE])
+        self.assertEqual(args.gateway, "env-gw")
+
     def test_help_lists_kubeconfig_on_every_subcommand(self):
         for command in ("status", "lifecycle", "egress", "ca-trust", "maas", "leftovers"):
             with self.subTest(command=command):
@@ -1054,11 +1128,19 @@ class TargetHeaderTests(ValidateCase):
         self.assertIn(
             f"target: server={SERVER_URL} context=test user={WHOAMI_USER}", out
         )
+        self.assertIn("openshell gateway: (CLI active gateway)", out)
         # The header probes are the first two subprocess calls of the run.
         first, second = (call.args[0] for call in mocked.call_args_list[:2])
         self.assertIn("config", first)
         self.assertIn("view", first)
         self.assertIn("whoami", second)
+
+    def test_header_prints_selected_openshell_gateway(self):
+        code, out, _, _ = self.run_main(
+            ["status", *BASE, "--gateway", "gw1"], StatusTests.status_router()
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("openshell gateway: gw1", out)
 
     def test_kubeconfig_is_passed_to_every_kubectl_call(self):
         router = StatusTests.status_router(kc=self.KC)

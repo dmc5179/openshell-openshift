@@ -22,6 +22,7 @@ and the in-sandbox key scan reports match counts only.
 | `--kubeconfig PATH` | kubeconfig file passed to every `kubectl` call (header probes included); pin the target cluster instead of relying on the default `KUBECONFIG` — recommended in automation |
 | `--kubectl-bin PATH` | kubectl binary (default `kubectl`) |
 | `--openshell-bin PATH` | OpenShell CLI binary (default `openshell`) |
+| `--gateway NAME` | OpenShell gateway name (default `$OPENSHELL_GATEWAY`, otherwise the CLI active gateway). Pin this to the install namespace because a CLI login switches the active gateway and could otherwise direct validation at another install. |
 
 Exit codes: `0` all checks passed, `1` at least one FAIL (or fatal error,
 printed as `Validation stopped: ...`), `2` a write subcommand was run
@@ -29,10 +30,12 @@ without `--yes`.
 
 ## Target header: know which cluster you are talking to
 
-Before any check, every subcommand prints exactly one header line:
+Before any check, every subcommand prints the cluster target and OpenShell
+gateway selection:
 
 ```text
 target: server=https://api.<cluster>.example.com:6443 context=<name> user=<whoami-user>
+openshell gateway: <name>
 ```
 
 - `server` comes from `kubectl config view --minify -o

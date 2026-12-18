@@ -1,0 +1,23 @@
+---
+# Replace the empty value with the public OpenShift ingress CA before syncing.
+# This is the GitOps equivalent of config/ingress-ca-configmap.sh.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openshell-ingress-ca
+  namespace: openshell
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+data:
+  ca.crt: ""
+---
+# The gateway and dashboard use this copy to validate the OIDC issuer.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openshell-oidc-ca
+  namespace: openshell
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+data:
+  ca.crt: ""

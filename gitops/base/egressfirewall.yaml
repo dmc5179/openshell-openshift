@@ -1,0 +1,35 @@
+---
+apiVersion: k8s.ovn.org/v1
+kind: EgressFirewall
+metadata:
+  name: default
+  namespace: openshell
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+spec:
+  egress:
+    # The chart's cert-generation hook needs the Kubernetes API before any
+    # final deny rule takes effect.
+    - type: Allow
+      to:
+        nodeSelector:
+          matchLabels:
+            node-role.kubernetes.io/control-plane: ""
+      ports:
+        - protocol: TCP
+          port: 6443
+    - type: Allow
+      to:
+        dnsName: maas.apps.example.com
+      ports:
+        - protocol: TCP
+          port: 443
+    - type: Allow
+      to:
+        dnsName: keycloak.apps.example.com
+      ports:
+        - protocol: TCP
+          port: 443
+    - type: Deny
+      to:
+        cidrSelector: 0.0.0.0/0

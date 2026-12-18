@@ -39,6 +39,7 @@ cluster can never silently absorb the run.
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -240,6 +241,11 @@ def ktry(args, context, *rest, namespace=True):
     return sh(kcmd(args, context, *rest, namespace=namespace))
 
 
+def osh_base(args):
+    """OpenShell CLI argv pinned to the requested gateway, when set."""
+    return [args.openshell_bin] + (["-g", args.gateway] if args.gateway else [])
+
+
 def osh_cmd(args, *rest):
     """OpenShell CLI argv for a `sandbox` subcommand with the workspace scope.
 
@@ -249,7 +255,7 @@ def osh_cmd(args, *rest):
     pods `<workspace>--<name>`, so every lifecycle call passes the
     validator's --workspace value through.
     """
-    return [args.openshell_bin, "--workspace", args.workspace, "sandbox", *rest]
+    return [*osh_base(args), "--workspace", args.workspace, "sandbox", *rest]
 
 
 def json_items(data, kind=None):
@@ -279,8 +285,8 @@ def poll_until(step, timeout, interval):
         time.sleep(min(interval, remaining))
 
 
-def sandbox_json(openshell_bin, name, workspace=None):
-    cmd = [openshell_bin]
+def sandbox_json(args, name, workspace=None):
+    cmd = osh_base(args)
     if workspace:
         cmd += ["--workspace", workspace]
     cmd += ["sandbox", "get", name, "--output", "json"]
@@ -385,7 +391,7 @@ def print_policy_denials(denials, report):
 
 
 def ensure_ready_sandbox(args, report):
-    data = sandbox_json(args.openshell_bin, args.sandbox)
+    data = sandbox_json(args, args.sandbox)
     if data is None:
         report.bad(f"sandbox {args.sandbox} exists and is Ready", "not found via openshell CLI")
         return False
@@ -415,7 +421,7 @@ def probe_parts(stdout):
 
 def sandbox_curl(args, url, max_time, input=None):
     cmd = [
-        args.openshell_bin,
+        *osh_base(args),
         "sandbox",
         "exec",
         "-n",
@@ -610,7 +616,7 @@ def cmd_lifecycle(args, report):
     last_phase = {}
 
     def ready():
-        data = sandbox_json(args.openshell_bin, name, workspace=args.workspace)
+        data = sandbox_json(args, name, workspace=args.workspace)
         last_phase["value"] = sandbox_phase(data)
         return last_phase["value"] == "Ready"
 
@@ -708,7 +714,7 @@ def cmd_lifecycle(args, report):
         report.ok(f"sandbox {name} delete requested")
 
     if poll_until(
-        lambda: sandbox_json(args.openshell_bin, name, workspace=args.workspace) is None,
+        lambda: sandbox_json(args, name, workspace=args.workspace) is None,
         args.timeout,
         5.0,
     ):
@@ -806,7 +812,7 @@ def cmd_maas(args, report):
     # in any output; --placeholder overrides it. Neither the placeholder nor
     # any key is ever printed.
     exec_prefix = [
-        args.openshell_bin,
+        *osh_base(args),
         "sandbox",
         "exec",
         "-n",
@@ -868,7 +874,7 @@ def cmd_maas(args, report):
         (
             "environment",
             [
-                args.openshell_bin,
+                *osh_base(args),
                 "sandbox",
                 "exec",
                 "-n",
@@ -883,7 +889,7 @@ def cmd_maas(args, report):
         (
             "files",
             [
-                args.openshell_bin,
+                *osh_base(args),
                 "sandbox",
                 "exec",
                 "-n",
@@ -962,7 +968,7 @@ def cmd_policy(args, report):
     if not ensure_ready_sandbox(args, report):
         return
     proc = sh(
-        [args.openshell_bin, "--workspace", args.workspace, "policy", "get", args.sandbox, "--full", "-o", "json"],
+        [*osh_base(args), "--workspace", args.workspace, "policy", "get", args.sandbox, "--full", "-o", "json"],
         timeout=60,
     )
     data = None
@@ -1170,6 +1176,14 @@ def add_common(sp):
     )
     sp.add_argument("--kubectl-bin", default="kubectl", help="Path to the kubectl binary")
     sp.add_argument("--openshell-bin", default="openshell", help="Path to the OpenShell CLI")
+    sp.add_argument(
+        "--gateway",
+        default=os.environ.get("OPENSHELL_GATEWAY"),
+        help=(
+            "the OpenShell gateway name; scripts in this repo register it "
+            "under the install namespace"
+        ),
+    )
 
 
 def build_parser():
@@ -1360,6 +1374,11 @@ def main(argv=None):
         # Header before every subcommand body: even a run that fails its
         # first check names the cluster it talked to.
         print_target_header(args, context)
+        print(
+            f"openshell gateway: {args.gateway}"
+            if args.gateway
+            else "openshell gateway: (CLI active gateway)"
+        )
         args.func(args, report)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Validation stopped: {error}", file=sys.stderr)

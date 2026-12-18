@@ -78,7 +78,7 @@ fi
 
 lib::target_banner
 lib::info "Running validate.py status (read-only) ..."
-cli_args=(--openshell-bin "${OPENSHELL_CLI:-openshell}")
+cli_args=(--openshell-bin "${OPENSHELL_CLI:-openshell}" --gateway "$NAMESPACE")
 status_args=(status --namespace "$NAMESPACE" "${cli_args[@]}" --expect-additional-ca --log-lines 1000)
 if [ -n "${RUNTIME_CLASS:-}" ]; then
     status_args+=(--expect-runtime-class "$RUNTIME_CLASS")
