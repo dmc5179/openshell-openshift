@@ -23,7 +23,7 @@ the Red Hat CAI Field Manual for Agent Security at https://github.com/rh-aiservi
 | Upstream issue | 0.0.116 | 0.1.3 | 0.1.7 | 0.1.10 | 0.1.11 variants |
 | --- | --- | --- | --- | --- | --- |
 | Client-only Helm render fails Agent Sandbox preflight. [CAI Field Manual docs/upstream-issues/openshell-agent-sandbox-preflight-client-render.md:1-24] | Applies | Unknown | Unknown | Unknown | Unknown |
-| Supervisor cannot trust a private destination CA. [CAI Field Manual docs/upstream-issues/openshell-egress-proxy-custom-ca.md:1-22] | Applies | Applies [config/README.md:143-146] | Fixed [docs/reference/live-test-results.md:41-44] | Fixed in chart; live result `UNVERIFIED` [installer/install.py:54-57] | Fixed [another team's live test, OpenShift 4.22 FIPS, 2026-12] |
+| Supervisor cannot trust a private destination CA. [CAI Field Manual docs/upstream-issues/openshell-egress-proxy-custom-ca.md:1-22] | Applies | Applies [config/README.md:143-146]; confirmed on the RHOAI 3.6.0 GA build, workaround below (live, 2026-12-23) | Fixed [docs/reference/live-test-results.md:41-44] | Fixed in chart; live result `UNVERIFIED` [installer/install.py:54-57] | Fixed [another team's live test, OpenShift 4.22 FIPS, 2026-12] |
 | Legacy `openai` provider injects no credential. [CAI Field Manual docs/upstream-issues/openshell-legacy-provider-no-credential.md:1-26] | Applies | Unknown | Unknown | Unknown | Unknown |
 | Reusing a policy rule name merges binaries. [CAI Field Manual docs/upstream-issues/openshell-policy-update-merges-rule.md:1-28] | Applies | Applies (RHOAI 3.6.0 GA build; our live test, 2026-12-17) | Applies (our live test, 2026-12-17); remove plus add in one `policy update` call deletes the rule, use two calls [docs/bring-your-own-agent.md §2] | Unknown | Unknown |
 | Broker-only subject token cannot refresh through an mTLS-only gateway. [CAI Field Manual docs/upstream-issues/openshell-subject-token-refresh-mtls-gateway.md:1-12] | Applies | Unknown | Unknown | Unknown | Unknown |
@@ -48,3 +48,42 @@ The RHOAI 3.6.0 images (`registry.redhat.io/rhoai/odh-openshell-*-rhel9:v3.6.0`,
 
 On OpenShift 4.22 with `IMAGE_SET=rhoai-3.6` and SQLite, in a throwaway namespace: install, OIDC CLI login, `validate.py status` and `lifecycle` passed. `validate.py policy` passed on the default policy and on [the full example policy](../../network/openshell-policy-full-example.yaml) with `hard_requirement`: seccomp mode 2, `no_new_privs`, Landlock denials, workdir writes. Workload pods ran under `restricted-v2`. Rule-name merging behaved as in 0.1.7. Private-CA egress was not tested because the chart lacks the value.
 
+
+## RHOAI 3.6.0 GA: private-CA endpoints (live, 2026-12-23)
+
+**Problem.** On the 3.6.0 GA build (chart 0.1.3) a sandbox can't call an HTTPS endpoint whose certificate chains to a
+private or non-commercial CA, for example MaaS behind the cluster's self-signed ingress certificate. Each sandbox has a
+separate supervisor pod (label `openshell.ai/boundary-role: supervisor`) running the supervisor image
+(`crates/openshell-driver-kubernetes/src/sandbox_runtime.rs:418-420` at v0.1.3). It does the upstream TLS and trusts
+only the bundled Mozilla roots plus the first system bundle in its own image
+(`crates/openshell-supervisor-network/src/l7/tls.rs:24-30,450-460`). `SSL_CERT_FILE` is ignored, `proxy_ca_bundle`
+applies only with an upstream proxy, and 0.1.3 has no supervisor CA value. Seen live as `ssl_verify=19` from the
+supervisor pod and a failed chat call. Product request: [RHAIRFE-4150](https://redhat.atlassian.net/browse/RHAIRFE-4150).
+
+**Why the cluster CA bundle can't be used directly.** OpenShift's trusted-CA injection
+(`config.openshift.io/inject-trusted-cabundle: "true"`) and RHOAI's `odh-trusted-ca-bundle` write key `ca-bundle.crt`;
+upstream 0.1.7+ `supervisor.network.additionalCaConfigMapName` reads key `ca.crt`, and 0.1.3 can't mount a ConfigMap
+into the supervisor at all. The default self-signed ingress CA is not in the injected bundle unless an administrator
+adds it to the Proxy `trustedCA` (`user-ca-bundle`), a cluster-wide change.
+
+**Workaround (verified on the 3.6.0 GA build).** Build a derived supervisor image that adds the CA to its trust store,
+push it where the cluster can pull it, and point the gateway at it with only `supervisor.image.*` changed:
+
+```bash
+podman build -f workarounds/supervisor-private-ca/Containerfile \
+  --build-arg BASE=registry.redhat.io/rhoai/odh-openshell-supervisor-rhel9@sha256:<GA digest> \
+  -t <registry>/<ns>/openshell-supervisor-private-ca:3.6.0 <dir containing ca.crt>
+helm upgrade openshell oci://ghcr.io/nvidia/openshell/helm-chart --version 0.1.3 -n <gateway-ns> --reuse-values \
+  --set supervisor.image.registry=<registry> \
+  --set supervisor.image.repository=<ns>/openshell-supervisor-private-ca \
+  --set supervisor.image.digest=<pushed digest>
+```
+
+Run a server dry-run first: the only manifest changes should be `supervisor_image` in the gateway config and its
+`checksum/gateway-config` annotation (the gateway pod restarts once). New sandboxes then pick up the derived image.
+Results with it: MaaS chat call through the supervisor HTTP 200, credential placeholder injection and credential
+isolation unchanged, OpenClaw policy and lifecycle checks and a workbench-to-sandbox flow all passed.
+
+Limits: it's a custom image of a Red Hat component (support impact), it must be rebuilt for every CA rotation and
+every supervisor image update, and it doesn't follow the cluster's trust configuration. `helm rollback` restores the GA
+image.
