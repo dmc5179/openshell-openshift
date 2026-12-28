@@ -87,3 +87,14 @@ isolation unchanged, OpenClaw policy and lifecycle checks and a workbench-to-san
 Limits: it's a custom image of a Red Hat component (support impact), it must be rebuilt for every CA rotation and
 every supervisor image update, and it doesn't follow the cluster's trust configuration. `helm rollback` restores the GA
 image.
+
+## RHOAI 3.6.0 GA: cross-repo live findings (2026-12-28)
+
+These findings were live-tested with the RHOAI 3.6 GA OpenShell chart 0.1.3 on OpenShift/AWS. They affect client
+or workload design around the platform rather than the platform installer itself.
+
+| Finding | Symptom | Cause | Workaround or disposition | Source |
+| --- | --- | --- | --- | --- |
+| In-cluster ingress-router path resets direct connections | A workbench TCP connection to `router-internal-default.openshift-ingress.svc:443` opens, but the router resets the TLS ClientHello; OpenShell gRPC and the Keycloak token exchange fail on that path. | `router-default` runs with `ROUTER_USE_PROXY_PROTOCOL=true` behind an AWS Classic Load Balancer and expects a PROXY protocol header before TLS. A direct Service client sends TLS first. | Use NetworkPolicy `ipBlock` entries for the external load balancer's current IP addresses; this is fragile and becomes stale when those addresses change. A direct gateway-Service path is a design option, but needs gateway ingress policy, Keycloak reachability, and correct TLS authority handling; it is `UNVERIFIED`. Check the router setting before selecting either path. | Workbench repo `docs/live-results-2026-12-23.md:53-75` and `docs/manifests.md:28-64`. |
+| Python venv under `/opt` is unreadable in the default sandbox policy | A `ubi9/python-312` workload reaches `/opt/app-root/bin/python3` but exits during `init_import_site` with `PermissionError`. | The default OpenShell sandbox filesystem policy does not allow reads under `/opt`, where the image's Python venv is installed. | Use a purpose-approved image whose interpreter and standard library are under allowed paths. The digest-pinned `ubi9/ubi` template with system `/usr/bin/python3` passed. Do not broaden filesystem access without security review. | Workbench repo `docs/client-library.md:66-80` and `docs/live-results-2026-12-23.md:82-91`. |
+| OpenClaw trusted-proxy UI is incompatible with `openshell forward` | Keycloak and oauth2-proxy authenticate the owner, but OpenClaw rejects the proxied UI with HTTP 403 `proxy_attribution_required`. | `openshell forward` delivers the connection to the sandbox from loopback. oauth2-proxy then connects to loopback OpenClaw, and this pinned OpenClaw version cannot establish the trusted-proxy attribution it requires for the request. | Closed as not viable on this version. Keep the opt-in code disabled and use embedded `openclaw agent --local`; do not expose the raw UI port as a bypass. | Agent repo `docs/openclaw-ui-proxy.md:286-318`. |
