@@ -1,0 +1,20 @@
+---
+# Example ImageTagMirrorSet for the one tag-based image that remains in
+# imageset-config.yaml: redhat-operator-index:v4.22. Workload images are all
+# digest-pinned and are covered by idms.yaml.
+#
+# oc-mirror v2 normally emits a CatalogSource that points directly at the
+# mirrored catalog. Apply this ITMS only if generated resources or another
+# consumer still use registry.redhat.io/redhat/...:v4.22. Confirm the mirror
+# path against the cluster-resources from the real mirror run first.
+# Strictly disconnected sites can add `mirrorSourcePolicy: NeverContactSource`
+# to the entry after the mirrored catalog path has been verified.
+apiVersion: config.openshift.io/v1
+kind: ImageTagMirrorSet
+metadata:
+  name: openshell-catalog-airgap
+spec:
+  imageTagMirrors:
+    - source: registry.redhat.io/redhat
+      mirrors:
+        - "<mirror-registry>/redhat"

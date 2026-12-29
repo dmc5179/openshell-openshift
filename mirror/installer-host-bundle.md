@@ -1,148 +1,87 @@
-# Installer-host bundle (air-gapped install host)
+# Installer-host bundle (RHOAI 3.6, air-gapped)
 
-How to prepare an offline host that runs the OpenShell installer
-(`install.py` from `deploy/rhoai`, vendored under `installer/`).
-Everything the host needs is either in this bundle, already in the mirror
-registry (images via `imageset-config.yaml`, charts via `mirror-charts.sh`),
-or fetched from Red Hat's download mirrors on a connected machine first.
+The bundle contains the files needed to run the vendored OpenShell installer
+from an offline host. Image mirroring remains a separate oc-mirror v2 step;
+never use oc-mirror v1.
 
-The host never needs the internet. It needs:
+| Content | Bundle path |
+|---|---|
+| Installer snapshot `3b1c291d` | `installer/` |
+| PyYAML 6.0.3 CPython 3.12 wheel(s) | `wheels/` |
+| Gateway chart 0.1.3 and console chart 0.1.5 | `charts/` |
+| RHOAI 3.6 linux/amd64 OpenShell CLI | `cli/openshell` |
+| Optional `helm`, `oc`, and oc-mirror v2 | `tools/` |
+| Integrity manifest | `SHA256SUMS` |
 
-| What | Where from | Bundled here? |
-|---|---|---|
-| CPython 3.12 | RHEL AppStream (`dnf install python3.12`) or a copied uv-managed Python | no |
-| PyYAML 6.0.3 | wheels in this bundle | yes (`wheels/`) |
-| `helm` (>= 3.14, OCI support) | Red Hat mirrors (below) | optional (`tools/`) |
-| `oc` | Red Hat mirrors (below) | optional (`tools/`) |
-| `oc-mirror` v2 plugin | Red Hat mirrors (below) | optional (`tools/`) |
-| OpenShell CLI `v0.1.7` | pinned upstream installer on a connected host (below) | optional (`cli/`) |
-| installer config + client secret + DB URI | prepared locally, per the installer README | no (never commit secrets) |
+The resynced `install.py` imports `agent_telemetry.py` from the same
+directory. The builder copies both, plus `verify.py`, provenance, and the
+upstream README. Do not copy `install.py` alone.
 
-## 1. Build the bundle (connected side)
+## Build with previously curated local artifacts
 
-```shell
-./make-installer-host-bundle.sh ./installer-host-bundle
-```
-
-The script downloads the wheels with `pip download --require-hashes -r
-requirements-pyyaml.txt` (hash-pinned requirement shown below), so a
-compromised PyPI mirror or CDN on the curation host cannot substitute a
-backdoored wheel and get it checksum-anchored into the bundle (security
-review SR-12). The digests are pinned inside the script and were measured at
-curation time (2026-12-07, `--python-version 3.12`):
-
-- `pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl`
-  sha256 `ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc`
-- `pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl`
-  sha256 `9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28`
-
-(`--only-binary=:all:` so the offline host never needs a compiler; both
-architectures so one bundle serves x86_64 and arm64 installer hosts. The pin
-is the installer's own: `deploy/rhoai/install.py:6`,
-`# dependencies = ["PyYAML==6.0.3"]`.) The script refuses to run if the
-digests in it are placeholders or empty — re-measure on a trusted host and
-update both the script and this file if the PyYAML pin ever moves. It also
-writes `SHA256SUMS`, which the offline host should verify before use:
+This path performs no downloads:
 
 ```shell
-sha256sum --check SHA256SUMS
+PYYAML_WHEEL_DIR=/path/to/wheels \
+GATEWAY_CHART_ARCHIVE=/path/to/helm-chart-0.1.3.tgz \
+DASHBOARD_CHART_ARCHIVE=/path/to/console-0.1.5.tgz \
+OPENSHELL_CLI_BIN=/path/to/openshell \
+  ./mirror/make-installer-host-bundle.sh ./installer-host-bundle
 ```
 
-`SHA256SUMS` is still recorded after the download (it covers the whole
-bundle, including the optional tool copies), so it is an integrity manifest,
-not a trust anchor; the wheels' trust anchor is the pinned digests above,
-enforced by `--require-hashes` at download time and available again at
-install time via `requirements-pyyaml.txt`:
+`OPENSHELL_CLI_BIN` is required. The other three local-input variables are
+optional: without a wheel directory, the script performs hash-locked,
+anonymous downloads from public PyPI; without a chart archive, it performs an
+anonymous public `helm pull`. It never downloads the CLI or reads a registry
+auth file. Optional tool copies can be added with `HELM_BIN`, `OC_BIN`, and
+`OCMIRROR_BIN`.
 
-```shell
-.venv/bin/pip install --no-index --find-links ./wheels \
-  --require-hashes -r requirements-pyyaml.txt
-```
+The builder refuses a nonempty destination to prevent stale files from
+surviving a refresh. It verifies curated inputs before copying them and then
+creates and checks `SHA256SUMS`.
 
-To also include tool copies, pass their paths:
+## Pinned artifact hashes
 
-```shell
-HELM_BIN=./helm OC_BIN=./oc OCMIRROR_BIN=./oc-mirror \
-  OPENSHELL_CLI_BIN=/usr/local/bin/openshell \
-  ./make-installer-host-bundle.sh ./installer-host-bundle
-```
+| Artifact | SHA-256 |
+|---|---|
+| `pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl` | `ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc` |
+| PyYAML 6.0.3 CPython 3.12 aarch64 wheel | `9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28` |
+| `helm-chart-0.1.3.tgz` | `5a82e27d6cf4089fa16d96c87d9fc0fe62f65fa05341465bc749ba5ab91abb33` |
+| `console-0.1.5.tgz` | `a58aaecb5cd811e27be583b691fc550e4bffef99f42b7d08b176b71aa60725e6` |
+| RHOAI 3.6 linux/amd64 `openshell` | `d4ca4f01c47b1bd448c45ec39887dd3ddaff0e480c6ec58c35745d55df79d400` |
 
-Copy the vendored installer (`installer/install.py`, `installer/verify.py`,
-plus your `config.json`, client-secret file and DB-URI file) into the bundle
-by hand; secrets stay out of this repository (docs/reference/design.md decision 7).
+The chart hashes are hashes of the `.tgz` archives. The CLI is
+`/usr/local/bin/openshell` from the digest-pinned
+`odh-openshell-cli-rhel9:v3.6.0` image listed in `images.md`.
 
-## 2. helm, oc, oc-mirror from the Red Hat mirrors (document only)
+RHAI-156851 causes this GA CLI to print `openshell 0.0.0`. Do not reject it
+based on `--version`; the builder verifies the expected linux/amd64 SHA-256
+and records the copied binary again in `SHA256SUMS`.
 
-Not downloaded by the script. On a connected machine, fetch:
+## Tools from Red Hat media
 
-- `oc` and the `oc-mirror` plugin v2 for RHEL: from
-  [https://console.redhat.com/openshift/downloads](https://console.redhat.com/openshift/downloads)
-  (customer entitlement; `oc-mirror` is also shipped as an RPM in the
-  RHEL 9 repos for 4.17+ plugins), or
-  [https://mirror.openshift.com/pub/openshift-v4/clients/ocp/](https://mirror.openshift.com/pub/openshift-v4/clients/ocp/)
-  for the lab/connected stand-in. Use the 4.22 builds so the v2 plugin
-  matches the cluster release.
-- `helm` 3.x: [https://mirror.openshift.com/pub/openshift-v4/clients/helm/](https://mirror.openshift.com/pub/openshift-v4/clients/helm/)
-  (same location Red Hat's own disconnected docs point at), or the `helm`
-  RPM from the customer's subscribed RHEL media.
+On a connected preparation host, obtain OpenShift 4.22 `oc` and the
+oc-mirror v2 plugin from the entitled Red Hat downloads or approved mirrored
+RHEL media. Obtain Helm 3.14 or later from the corresponding Red Hat media.
+Pass their local paths to the builder if the offline installer host does not
+already provide them. The script does not fetch these tools.
 
-Copy the binaries into `tools/` (or anywhere on `PATH`) and verify the
-`oc-mirror` version matches what the dry run used:
-`oc-mirror version` → 4.22 plugin. Air-gap rule: the installer host runs
-`oc-mirror` only against the mirror registry, never the internet.
+## Offline host
 
-## 3. OpenShell CLI (document only, not downloaded here)
-
-The CLI is installed by the pinned upstream script from agent-ops,
-[`scripts/install-openshell-cli.sh`](https://github.com/opendatahub-io/agent-ops/blob/main/scripts/install-openshell-cli.sh), which pins:
-
-- `OPENSHELL_VERSION="v0.1.7"`
-- `INSTALLER_COMMIT="5d25211b25a8fc887e8d5c606d57d6ab22f1d76c"`
-- installer URL `https://raw.githubusercontent.com/NVIDIA/OpenShell/<commit>/install.sh`,
-  with a SHA-256 pin of that installer
-
-The install path needs internet, so run it on the
-connected build host only, then copy the resulting `openshell` binary into
-the bundle:
-
-```shell
-# connected host:
-./install-openshell-cli.sh        # verifies the pinned installer checksum
-OPENSHELL_CLI_BIN="$(command -v openshell)" \
-  ./make-installer-host-bundle.sh ./installer-host-bundle
-```
-
-The offline host then uses `cli/openshell` against the gateway service
-route; it never fetches anything itself. Record the binary's checksum in the
-bundle's `SHA256SUMS` (the script does this for you when copying).
-
-## 4. On the offline installer host
+Verify the transferred bundle before use:
 
 ```shell
 sha256sum --check SHA256SUMS
 
-# Python 3.12 + PyYAML 6.0.3 from the bundle, two equivalent options:
-
-# (a) plain python3.12 with the wheel (hash-pinned, see requirements-pyyaml.txt):
 python3.12 -m venv .venv
 .venv/bin/pip install --no-index --find-links ./wheels \
   --require-hashes -r requirements-pyyaml.txt
-.venv/bin/python install.py --config config.json ...
 
-# (b) uv, fully offline (needs a local CPython 3.12; on RHEL the AppStream
-#     python3.12 package provides it, or copy a uv-managed Python by running
-#     `uv python install 3.12` on the connected side and copying
-#     `uv python dir`):
-uv venv --python 3.12 .venv
-uv pip install --offline --no-index --find-links ./wheels PyYAML==6.0.3
-.venv/bin/python install.py --config config.json ...
+.venv/bin/python installer/install.py --config config.json ...
 ```
 
-Charts are pulled by the installer from the mirror registry
-(`gateway.chart: oci://<mirror>/openshell-charts/helm-chart`,
-`dashboard.chart: oci://<mirror>/openshell-charts/console`, as pushed by
-`mirror-charts.sh`); run `helm registry login <mirror>` first if
-the mirror requires auth (installer README, "OpenShell Charts").
-
-Finally, wait for the IDMS to roll out (`oc get mcp` → `UPDATED=True` for
-every pool) before running the installer.
+Keep `config.json`, the database URI file, and OIDC client secret outside the
+public repository. For a real install, point the config at the chart copies in
+the mirror registry and authenticate Helm to that registry if required. The
+local chart archives support transport and offline `--check`; the installer
+requires versioned OCI chart references for a real installation.

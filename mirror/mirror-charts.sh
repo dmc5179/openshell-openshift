@@ -9,7 +9,7 @@
 #
 # The charts are OCI artifacts, not images, so they are copied with
 # `skopeo copy --all` (preserves the artifact manifest) and verified against
-# the digest recorded at pull time (2026-12-07, from `helm pull` / cross-checked
+# the digest recorded at pull time (from `helm pull` / cross-checked
 # with `skopeo inspect --raw | sha256sum`; see images.md).
 #
 # Inputs:
@@ -34,9 +34,9 @@ Environment inputs:
             the default podman/docker credentials are used. Never printed.
 
 Charts copied to ${MIRROR}/openshell-charts/:
-  helm-chart 0.1.7  (interim, ODH images v0.1.7-rhaiv.0)
-  helm-chart 0.1.3  (RHOAI 3.6)
-  console    0.1.5  (both installs)
+  helm-chart 0.1.7  (optional legacy/interim ODH config)
+  helm-chart 0.1.3
+  console    0.1.5
 
 Each copy is verified against its recorded OCI digest before the script
 reports success. Set the installer config's gateway.chart / dashboard.chart
@@ -60,9 +60,9 @@ fi
 
 # source_ref|destination_tag|expected_digest|description
 charts=(
-  "ghcr.io/nvidia/openshell/helm-chart:0.1.7|helm-chart:0.1.7|sha256:3e5998c749390a6be3a4f553e52e488b6f692e19be7b8bf681a26285d1e18901|interim gateway chart (ODH images v0.1.7-rhaiv.0)"
+  "ghcr.io/nvidia/openshell/helm-chart:0.1.7|helm-chart:0.1.7|sha256:3e5998c749390a6be3a4f553e52e488b6f692e19be7b8bf681a26285d1e18901|optional legacy/interim ODH gateway chart"
   "ghcr.io/nvidia/openshell/helm-chart:0.1.3|helm-chart:0.1.3|sha256:44ec11bbf264fde0b65c804c856113a4dd322731a8b3803315724357855a434b|RHOAI 3.6 gateway chart"
-  "quay.io/ai-openshell/charts/console:0.1.5|console:0.1.5|sha256:846dcc5faf4845629e594785f3fe1b7b1242f20a88bd080d41efcc7668eba63e|console/dashboard chart (both installs)"
+  "quay.io/ai-openshell/charts/console:0.1.5|console:0.1.5|sha256:846dcc5faf4845629e594785f3fe1b7b1242f20a88bd080d41efcc7668eba63e|RHOAI 3.6 console/dashboard chart"
 )
 
 copy_one() {
